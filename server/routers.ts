@@ -3,6 +3,8 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
+import { zpOverview, latestZpReports, zpFindMember } from "./zp-money";
 import {
   createLead, getLeadById, getLeadByEmail, findExistingLead, mergeSubmissionIntoLead, getAllLeads, updateLeadStage, updateLeadProgram, updateLeadNotes, updateLeadTags, deleteLead,
   searchLeads,
@@ -3968,6 +3970,25 @@ export const appRouter = router({
     get: publicProcedure
       .input(z.object({ id: z.number().int().positive() }))
       .query(async ({ input }) => getCallLog(input.id)),
+  }),
+
+  // Zen Planner money data (nightly export from the droplet). Member names and
+  // balances: always require an admin session, even before ADMIN_AUTH_ENFORCE.
+  money: router({
+    overview: publicProcedure.query(async ({ ctx }) => {
+      if (!ctx.isAdmin) throw new TRPCError({ code: "UNAUTHORIZED", message: "Admin login required" });
+      return zpOverview();
+    }),
+    reports: publicProcedure.query(async ({ ctx }) => {
+      if (!ctx.isAdmin) throw new TRPCError({ code: "UNAUTHORIZED", message: "Admin login required" });
+      return latestZpReports();
+    }),
+    findMember: publicProcedure
+      .input(z.object({ q: z.string().min(2).max(80) }))
+      .query(async ({ ctx, input }) => {
+        if (!ctx.isAdmin) throw new TRPCError({ code: "UNAUTHORIZED", message: "Admin login required" });
+        return zpFindMember(input.q);
+      }),
   }),
 });
 export type AppRouter = typeof appRouter;

@@ -6,7 +6,7 @@ import {
   Kanban, ClipboardCheck, Phone, PhoneOutgoing, Mail, Route as RouteIcon,
   BarChart2, GraduationCap, CalendarCheck, ShieldAlert, Camera, LogOut,
   Menu, PhoneCall, CalendarDays, CheckSquare, FileSignature, Link2, BookOpen,
-  ShoppingBag, Users, ClipboardList, FileText, Home, ChevronDown, ChevronRight, Search, Sparkles, ShieldCheck, Leaf, Award,
+  ShoppingBag, Users, ClipboardList, FileText, Home, ChevronDown, ChevronRight, Search, Sparkles, ShieldCheck, Leaf, Award, DollarSign,
 } from "lucide-react";
 import { CallsApp } from "@/pages/AdminTodaysCalls";
 import { CallLogApp } from "@/pages/AdminCallLog";
@@ -40,6 +40,7 @@ import CampsView from "@/components/admin/CampsView";
 import DayCampView from "@/components/admin/DayCampView";
 import VolunteersView from "@/components/admin/VolunteersView";
 import TestingCertificates from "@/components/admin/TestingCertificates";
+import MoneyView from "@/components/admin/MoneyView";
 import { MemberDockProvider } from "@/components/admin/MemberDock";
 
 // Keys double as URL segments (/admin/<key>). They match the old standalone
@@ -48,7 +49,7 @@ import { MemberDockProvider } from "@/components/admin/MemberDock";
 type ViewKey =
   | "today" | "calls" | "calendar" | "leads" | "checkin" | "waivers" | "call-log" | "voice-test"
   | "sequences" | "rules" | "ads" | "students" | "camp" | "controls" | "studio" | "tasks" | "links" | "playbook"
-  | "orders" | "enrolled" | "afterschool-roster" | "invoices" | "approvals" | "memberships" | "members" | "trials" | "camps" | "day-camp" | "volunteers" | "certificates";
+  | "orders" | "enrolled" | "afterschool-roster" | "invoices" | "approvals" | "memberships" | "members" | "trials" | "camps" | "day-camp" | "volunteers" | "certificates" | "money";
 
 type NavItem = { key: ViewKey; label: string; icon: any };
 type NavGroup = { group: string; items: NavItem[]; collapsible?: boolean };
@@ -100,6 +101,7 @@ const NAV: NavGroup[] = [
     { key: "studio", label: "Flyer Studio", icon: Camera },
     { key: "sequences", label: "Email Sequences", icon: Mail },
     { key: "rules", label: "Routing Rules", icon: RouteIcon },
+    { key: "money", label: "Money", icon: DollarSign },
     { key: "ads", label: "Ad Performance", icon: BarChart2 },
     { key: "controls", label: "Automation", icon: ShieldAlert },
     { key: "call-log", label: "Call History", icon: Phone },
@@ -141,6 +143,7 @@ function renderView(key: ViewKey, email: string) {
     case "sequences": return <SequencesEditor />;
     case "rules": return <IntakeRulesEditor />;
     case "ads": return <AdsInsightsDashboard />;
+    case "money": return <MoneyView />;
     case "students": return <StudentsRoster />;
     case "enrolled": return <EnrolledFamiliesView />;
     case "orders": return <OrdersView />;
