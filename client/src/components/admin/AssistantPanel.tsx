@@ -89,6 +89,12 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
   });
 
   const [lang, setLang] = useState<"en" | "ko">("en");
+  // Let docked popups (Money page member cards) slide left of the open panel.
+  useEffect(() => {
+    const w = open && window.innerWidth > 672 ? "672px" : "0px";
+    document.documentElement.style.setProperty("--assistant-w", w);
+    return () => { document.documentElement.style.setProperty("--assistant-w", "0px"); };
+  }, [open]);
   const busy = status === "submitted" || status === "streaming";
 
   useEffect(() => {
@@ -227,7 +233,7 @@ export default function AssistantPanel({ open, onClose }: { open: boolean; onClo
         {busy && messages[messages.length - 1]?.role === "user" && (
           <div className="flex items-center gap-2 text-xs text-gray-400"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Thinking...</div>
         )}
-        {error && <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">Error: {error.message}. (Is OPENAI_API_KEY set and are you logged in?)</div>}
+        {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-3">{error.message}</div>}
       </div>
 
       {/* Input */}

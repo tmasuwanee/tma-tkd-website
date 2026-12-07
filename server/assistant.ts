@@ -509,7 +509,19 @@ export async function handleAssistant(req: Request, res: Response): Promise<void
       // Low reasoning effort = much faster first token; these are lookup/CRUD tasks.
       providerOptions: { openai: { reasoningEffort: "low" } },
     });
-    result.pipeUIMessageStreamToResponse(res);
+    result.pipeUIMessageStreamToResponse(res, {
+      // Without this the SDK masks every failure as a generic message and the
+      // panel looks dead. Say what actually broke (e.g. the OpenAI account is out
+      // of credits) so staff know who to tell.
+      onError: (err: unknown) => {
+        const msg = String((err as any)?.message ?? err);
+        console.error("[assistant] stream error:", msg);
+        if (/credit|quota|billing|insufficient/i.test(msg)) return "The TMA OpenAI account is out of credits. Add credits at platform.openai.com (Billing), then try again.";
+        if (/api key|unauthorized|401/i.test(msg)) return "The OpenAI key on the server is invalid. Check OPENAI_API_KEY in Render.";
+        if (/model/i.test(msg)) return `The assistant model is unavailable (${ENV.assistantModel}).`;
+        return "The assistant hit an error: " + msg.slice(0, 200);
+      },
+    });
   } catch (e) {
     console.error("[assistant] error:", e);
     if (!res.headersSent) res.status(500).json({ error: "assistant error" });

@@ -314,7 +314,7 @@ function MemberPopup({ name, index, onClose }: { name: string; index: number; on
     <div
       role="dialog" aria-label={`Member ${name}`}
       className={`fixed bottom-0 z-50 flex flex-col bg-white border border-slate-300 rounded-t-lg shadow-2xl max-sm:!right-0 max-sm:w-full ${big ? "w-[640px]" : "w-[420px]"}`}
-      style={{ right, maxHeight: min ? undefined : big ? "88vh" : "70vh" }}
+      style={{ right: `calc(var(--assistant-w, 0px) + ${right}px)`, maxHeight: min ? undefined : big ? "88vh" : "70vh" }}
     >
       <div className="flex items-center gap-2 bg-[#1a2d5a] text-white px-3 py-2 rounded-t-lg cursor-pointer" onClick={() => setMin(m => !m)}>
         <div className="flex-1 font-semibold truncate">{name}</div>
