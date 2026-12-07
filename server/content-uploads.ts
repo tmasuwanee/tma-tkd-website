@@ -41,6 +41,17 @@ export const CONTENT_TABLE_SQL =
   "UNIQUE KEY cc_upload_uniq (uploadId), " +
   "INDEX cc_created_idx (createdAt))";
 
+// Added after first deploy (idempotent, run on boot from migrate.ts).
+export const CONTENT_COLUMN_SQL: { name: string; sql: string }[] = [
+  { name: "contentClips.sha256", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64) NULL" },
+  { name: "contentClips.durationSec", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS durationSec DECIMAL(8,2) NULL" },
+  { name: "contentClips.tagsJson", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS tagsJson TEXT NULL" },
+  { name: "contentClips.aiDescription", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS aiDescription TEXT NULL" },
+  { name: "contentClips.transcript", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS transcript TEXT NULL" },
+  { name: "contentClips.checkReason", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS checkReason VARCHAR(400) NULL" },
+  { name: "contentClips.analyzedAt", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS analyzedAt DATETIME NULL" },
+];
+
 const STAFF_COOKIE = "tma_staff";
 const STAFF_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const PROGRAMS = new Set(["tkd", "kickboxing"]);
@@ -168,6 +179,47 @@ export function registerContentRoutes(app: Express): void {
     res.json({});
   });
 
+  // ---- Tagging worker (droplet) -------------------------------------------
+  // Queue: clips waiting for analysis. Same shared secret as the tusd hook.
+  app.get("/api/content/queue", async (req: Request, res: Response) => {
+    if (!hookSecretOk(req)) return res.status(401).json({ ok: false });
+    const db = await getDb();
+    if (!db) return res.json({ ok: true, clips: [] });
+    const [rows]: any = await db.execute(sql`
+      SELECT id, uploadId, filePath, fileName, program, note, uploader
+      FROM contentClips WHERE status IN ('uploaded', 'analyzing') ORDER BY createdAt ASC LIMIT 10`);
+    res.json({ ok: true, clips: rows });
+  });
+
+  // Result: status + tags for one clip. A repeat of an earlier file (same sha256) goes to "check".
+  app.post("/api/content/clip-result", async (req: Request, res: Response) => {
+    if (!hookSecretOk(req)) return res.status(401).json({ ok: false });
+    const b = req.body ?? {};
+    const id = Number(b.id);
+    const allowed = new Set(["analyzing", "tagged", "check", "uploaded"]);
+    let status = String(b.status ?? "");
+    if (!id || !allowed.has(status)) return res.status(400).json({ ok: false, error: "need id and a valid status" });
+    const db = await getDb();
+    if (!db) return res.status(503).json({ ok: false });
+    let checkReason: string | null = b.checkReason ? String(b.checkReason).slice(0, 400) : null;
+    const sha = b.sha256 ? String(b.sha256).slice(0, 64) : null;
+    if (sha) {
+      const [dups]: any = await db.execute(sql`SELECT id FROM contentClips WHERE sha256 = ${sha} AND id <> ${id} LIMIT 1`);
+      if ((dups as any[]).length) { status = "check"; checkReason = `Same file as clip #${(dups as any[])[0].id} (uploaded twice)`; }
+    }
+    await db.execute(sql`
+      UPDATE contentClips SET status = ${status},
+        sha256 = COALESCE(${sha}, sha256),
+        durationSec = COALESCE(${b.durationSec ?? null}, durationSec),
+        tagsJson = COALESCE(${b.tags ? JSON.stringify(b.tags) : null}, tagsJson),
+        aiDescription = COALESCE(${b.description ? String(b.description).slice(0, 2000) : null}, aiDescription),
+        transcript = COALESCE(${b.transcript ? String(b.transcript).slice(0, 4000) : null}, transcript),
+        checkReason = ${checkReason},
+        analyzedAt = ${status === "tagged" || status === "check" ? new Date() : null}
+      WHERE id = ${id}`);
+    res.json({ ok: true, status });
+  });
+
   // Called by the page once a whole batch is up: one Telegram ping per batch.
   app.post("/api/content/batch-done", async (req: Request, res: Response) => {
     const u = contentUser(req);
@@ -184,7 +236,7 @@ export function registerContentRoutes(app: Express): void {
     const db = await getDb();
     if (!db) return res.json({ ok: true, clips: [] });
     const [rows]: any = await db.execute(sql`
-      SELECT id, fileName, sizeBytes, program, note, uploader, status, createdAt
+      SELECT id, fileName, sizeBytes, program, note, uploader, status, createdAt, tagsJson, aiDescription, checkReason, durationSec
       FROM contentClips ORDER BY createdAt DESC LIMIT 60`);
     res.json({ ok: true, clips: rows });
   });

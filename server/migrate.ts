@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { ZP_TABLE_SQL } from "./zp-money";
-import { CONTENT_TABLE_SQL } from "./content-uploads";
+import { CONTENT_TABLE_SQL, CONTENT_COLUMN_SQL } from "./content-uploads";
 
 /**
  * Idempotent startup migrations.
@@ -369,6 +369,7 @@ const MIGRATIONS: { name: string; sql: string }[] = [
     name: "contentClips.create",
     sql: CONTENT_TABLE_SQL,
   },
+  ...CONTENT_COLUMN_SQL,
 ];
 
 export async function runStartupMigrations(): Promise<void> {

@@ -8,7 +8,14 @@ import * as tus from "tus-js-client";
 
 type Me = { name: string; role: string };
 type Item = { id: string; file: File; pct: number; state: "waiting" | "uploading" | "done" | "error"; error?: string };
-type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string };
+type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string; tagsJson: string | null; aiDescription: string | null; checkReason: string | null };
+
+function tagList(c: Clip): string[] {
+  try {
+    const t = JSON.parse(c.tagsJson || "{}");
+    return [...(t.techniques ?? []), t.video_type, t.belt_level, t.age_group].filter((x: unknown) => typeof x === "string" && x && x !== "unknown").slice(0, 8);
+  } catch { return []; }
+}
 
 const NAVY = "#1a2d5a";
 const mb = (n: number) => `${(n / 1048576).toFixed(n > 104857600 ? 0 : 1)} MB`;
@@ -172,10 +179,13 @@ export default function ContentUpload() {
               {clips.map(c => {
                 const st = STATUS[c.status] ?? STATUS.uploaded;
                 return (
-                  <li key={c.id} className="p-3 flex items-center justify-between gap-2 text-sm">
+                  <li key={c.id} className="p-3 flex items-start justify-between gap-2 text-sm">
                     <div className="min-w-0">
                       <div className="truncate font-medium">{c.fileName ?? `Clip ${c.id}`}</div>
                       <div className="text-xs text-slate-500">{c.program === "kickboxing" ? "Kickboxing" : "TKD"} · {new Date(c.createdAt).toLocaleString()}</div>
+                      {c.checkReason ? <div className="text-xs text-orange-800 mt-1">{c.checkReason}</div> : null}
+                      {c.aiDescription ? <div className="text-xs text-slate-700 mt-1">{c.aiDescription}</div> : null}
+                      {tagList(c).length ? <div className="flex flex-wrap gap-1 mt-1">{tagList(c).map(t => <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">{t}</span>)}</div> : null}
                     </div>
                     <span className={`flex-none rounded px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
                   </li>
