@@ -347,7 +347,7 @@ export default function MoneyView() {
   const people = useMemo(() => {
     const m = new Map<string, number>();
     for (const h of lookup.data ?? []) { const w = personOf(h.row); if (w) m.set(w, (m.get(w) ?? 0) + 1); }
-    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1]).slice(0, 12);
   }, [lookup.data]);
 
   const byName = useMemo(() => new Map((reports.data ?? []).map(r => [r.name, r])), [reports.data]);
