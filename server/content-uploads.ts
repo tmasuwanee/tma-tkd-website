@@ -154,7 +154,6 @@ export function registerContentRoutes(app: Express): void {
     if (type === "pre-create") {
       if (!uploader) return reject(401, "Login expired. Refresh the page and log in again.");
       if (!PROGRAMS.has(program)) return reject(400, "Pick TKD or Kickboxing first.");
-      if (meta.consent !== "yes") return reject(400, "Confirm everyone in the clip is cleared for video.");
       if (!/^video\//i.test(String(meta.filetype ?? ""))) return reject(400, "Only video files can be uploaded.");
       return res.json({});
     }
@@ -235,9 +234,32 @@ export function registerContentRoutes(app: Express): void {
     if (!u) return res.status(401).json({ ok: false });
     const db = await getDb();
     if (!db) return res.json({ ok: true, clips: [] });
+    const limit = Math.max(1, Math.min(1000, Number(req.query.limit) || 60));
     const [rows]: any = await db.execute(sql`
-      SELECT id, fileName, sizeBytes, program, note, uploader, status, createdAt, tagsJson, aiDescription, checkReason, durationSec
-      FROM contentClips ORDER BY createdAt DESC LIMIT 60`);
-    res.json({ ok: true, clips: rows });
+      SELECT id, uploadId, fileName, sizeBytes, program, note, uploader, status, createdAt, tagsJson, aiDescription, checkReason, durationSec
+      FROM contentClips ORDER BY createdAt DESC LIMIT ${limit}`);
+    // Short-lived signed links: media.tmatkd.com asks /api/content/media-auth before serving.
+    const exp = Date.now() + 6 * 60 * 60 * 1000;
+    const clips = (rows as any[]).map(({ uploadId, ...c }) => ({
+      ...c,
+      playUrl: uploadId ? `https://media.tmatkd.com/files/${uploadId}?t=${sign(`play|${uploadId}|${exp}`)}` : null,
+      thumbUrl: `https://media.tmatkd.com/thumbs/${c.id}.jpg?t=${sign(`thumb|${c.id}|${exp}`)}`,
+    }));
+    res.json({ ok: true, clips });
+  });
+
+  // Caddy forward_auth for media.tmatkd.com downloads and thumbnails (GET only).
+  app.all("/api/content/media-auth", (req: Request, res: Response) => {
+    try {
+      const raw = String(req.headers["x-forwarded-uri"] ?? "");
+      const url = new URL(raw, "https://media.tmatkd.com");
+      const parts = verify(url.searchParams.get("t"));
+      if (!parts) return res.status(401).end();
+      const file = url.pathname.match(/^\/files\/([A-Za-z0-9+_-]+)$/);
+      if (file && parts[0] === "play" && parts[1] === file[1]) return res.status(200).end();
+      const thumb = url.pathname.match(/^(?:\/thumbs)?\/(\d+)\.jpg$/);
+      if (thumb && parts[0] === "thumb" && parts[1] === thumb[1]) return res.status(200).end();
+    } catch { /* fall through */ }
+    res.status(401).end();
   });
 }

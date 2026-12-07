@@ -1,6 +1,6 @@
 /**
  * /content (2026-12-07). Rony's clip upload page for the TMA Content Engine.
- * Phone-first. Log in, pick TKD or Kickboxing, optional note, confirm consent,
+ * Phone-first. Log in, pick TKD or Kickboxing, optional note,
  * pick clips, watch them upload (resumable) to media.tmatkd.com.
  */
 import { useEffect, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import * as tus from "tus-js-client";
 
 type Me = { name: string; role: string };
 type Item = { id: string; file: File; pct: number; state: "waiting" | "uploading" | "done" | "error"; error?: string };
-type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string; tagsJson: string | null; aiDescription: string | null; checkReason: string | null };
+type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string; tagsJson: string | null; aiDescription: string | null; checkReason: string | null; durationSec?: number | null; playUrl?: string | null; thumbUrl?: string | null };
 
 function tagList(c: Clip): string[] {
   try {
@@ -53,11 +53,81 @@ function Login({ onDone }: { onDone: (m: Me) => void }) {
   );
 }
 
+
+function ClipCard({ c }: { c: Clip }) {
+  const [playing, setPlaying] = useState(false);
+  const [noThumb, setNoThumb] = useState(false);
+  const st = STATUS[c.status] ?? STATUS.uploaded;
+  const tags = tagList(c);
+  return (
+    <div className="bg-white border rounded-lg overflow-hidden flex flex-col">
+      <div className="aspect-[9/16] max-h-[420px] bg-slate-900 relative">
+        {playing && c.playUrl ? (
+          <video src={c.playUrl} controls autoPlay playsInline className="w-full h-full object-contain bg-black" />
+        ) : (
+          <button type="button" onClick={() => setPlaying(true)} disabled={!c.playUrl} className="w-full h-full relative" aria-label={`Play ${c.fileName ?? "clip"}`}>
+            {!noThumb && c.thumbUrl ? <img src={c.thumbUrl} alt="" loading="lazy" onError={() => setNoThumb(true)} className="w-full h-full object-cover" /> : null}
+            <span className="absolute inset-0 flex items-center justify-center">
+              <span className="h-14 w-14 rounded-full bg-white/90 flex items-center justify-center shadow">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="#1a2d5a"><path d="M8 5v14l11-7z" /></svg>
+              </span>
+            </span>
+          </button>
+        )}
+      </div>
+      <div className="p-3 flex flex-col gap-1.5 text-sm">
+        <div className="flex items-center justify-between gap-2">
+          <span className={`rounded px-2 py-0.5 text-xs font-semibold ${c.program === "kickboxing" ? "bg-[#1a2d5a] text-white" : "bg-sky-100 text-sky-900"}`}>{c.program === "kickboxing" ? "Kickboxing" : "TKD"}</span>
+          <span className={`rounded px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
+        </div>
+        {c.checkReason ? <div className="text-xs text-orange-800">{c.checkReason}</div> : null}
+        {c.aiDescription ? <div className="text-slate-800">{c.aiDescription}</div> : null}
+        {c.note ? <div className="text-xs text-slate-600"><span className="font-medium">Note:</span> {c.note}</div> : null}
+        {tags.length ? <div className="flex flex-wrap gap-1">{tags.map(t => <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">{t}</span>)}</div> : null}
+        <div className="text-[11px] text-slate-500 tabular-nums">
+          {c.uploader} · {new Date(c.createdAt).toLocaleDateString()}{c.durationSec ? ` · ${Math.round(Number(c.durationSec))}s` : ""}{c.sizeBytes ? ` · ${mb(c.sizeBytes)}` : ""}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Library() {
+  const [clips, setClips] = useState<Clip[] | null>(null);
+  const [program, setProgram] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    fetch("/api/content/clips?limit=500", { credentials: "include" }).then(r => r.ok ? r.json() : { clips: [] }).then(j => setClips(j.clips ?? [])).catch(() => setClips([]));
+  }, []);
+  if (!clips) return <div className="text-slate-500 p-4">Loading library...</div>;
+  const f = q.trim().toLowerCase();
+  const shown = clips.filter(c =>
+    (program === "all" || c.program === program) &&
+    (status === "all" || c.status === status) &&
+    (!f || [c.fileName, c.note, c.aiDescription, c.tagsJson, c.uploader].join(" ").toLowerCase().includes(f)));
+  const pill = (active: boolean) => `rounded-full px-3 py-1.5 text-sm border min-h-[36px] ${active ? "bg-[#1a2d5a] text-white border-[#1a2d5a]" : "bg-white text-slate-700 border-slate-300"}`;
+  return (
+    <div className="flex flex-col gap-3">
+      <input className="border rounded-lg px-3 py-3 text-base bg-white" placeholder="Search: roundhouse, yellow belts, padwork..." value={q} onChange={e => setQ(e.target.value)} aria-label="Search clips" />
+      <div className="flex flex-wrap gap-2">
+        {[["all", "All"], ["tkd", "TKD"], ["kickboxing", "Kickboxing"]].map(([v, l]) => <button key={v} type="button" className={pill(program === v)} onClick={() => setProgram(v)}>{l}</button>)}
+        <span className="w-px bg-slate-300 mx-1" />
+        {[["all", "Any status"], ["tagged", "Tagged"], ["check", "Check this"], ["uploaded", "Waiting"]].map(([v, l]) => <button key={v} type="button" className={pill(status === v)} onClick={() => setStatus(v)}>{l}</button>)}
+      </div>
+      <div className="text-xs text-slate-500 tabular-nums">{shown.length} of {clips.length} clips</div>
+      {!shown.length ? <div className="text-sm text-slate-500">No clips match.</div> : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">{shown.map(c => <ClipCard key={c.id} c={c} />)}</div>
+      )}
+    </div>
+  );
+}
+
 export default function ContentUpload() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [tab, setTab] = useState<"upload" | "library">("upload");
   const [program, setProgram] = useState<"tkd" | "kickboxing" | "">("");
   const [note, setNote] = useState("");
-  const [consent, setConsent] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [running, setRunning] = useState(false);
   const [clips, setClips] = useState<Clip[]>([]);
@@ -72,7 +142,7 @@ export default function ContentUpload() {
   const update = (id: string, patch: Partial<Item>) => setItems(xs => xs.map(x => x.id === id ? { ...x, ...patch } : x));
 
   const start = async () => {
-    if (!program || !consent || !items.length) return;
+    if (!program || !items.length) return;
     setRunning(true);
     const t = await fetch("/api/content/upload-token", { method: "POST", credentials: "include" }).then(r => r.json()).catch(() => null);
     if (!t?.token) { setRunning(false); alert("Your login expired. Refresh and log in again."); return; }
@@ -85,7 +155,7 @@ export default function ContentUpload() {
           endpoint: t.endpoint,
           chunkSize: 2 * 1024 * 1024, // small chunks: the droplet proxy allows 30s per request, so weak phone signal still fits
           retryDelays: [0, 2000, 5000, 10000, 20000, 30000],
-          metadata: { filename: it.file.name, filetype: it.file.type || "video/mp4", program, note, consent: "yes", token: t.token, batchId },
+          metadata: { filename: it.file.name, filetype: it.file.type || "video/mp4", program, note, token: t.token, batchId },
           onProgress: (sent, total) => update(it.id, { pct: Math.round((sent / total) * 100) }),
           onSuccess: () => { update(it.id, { state: "done", pct: 100 }); resolve(true); },
           onError: err => {
@@ -110,10 +180,17 @@ export default function ContentUpload() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="px-4 py-3 text-white flex items-center justify-between" style={{ background: NAVY }}>
-        <div className="font-semibold">TMA Content Upload</div>
+        <div className="font-semibold">TMA Content</div>
         <div className="text-sm text-white/80">{me.name}</div>
       </header>
-      <main className="max-w-xl mx-auto p-4 flex flex-col gap-5">
+      <nav className="bg-white border-b flex" aria-label="Sections">
+        {([["upload", "Upload"], ["library", "Library"]] as const).map(([v, l]) => (
+          <button key={v} type="button" onClick={() => setTab(v)} aria-current={tab === v ? "page" : undefined}
+            className={`flex-1 py-3 text-sm font-semibold border-b-2 ${tab === v ? "border-[#c41e3a] text-[#1a2d5a]" : "border-transparent text-slate-500"}`}>{l}</button>
+        ))}
+      </nav>
+      {tab === "library" ? <main className="max-w-5xl mx-auto p-4"><Library /></main> : null}
+      <main className={`max-w-xl mx-auto p-4 flex flex-col gap-5 ${tab === "upload" ? "" : "hidden"}`}>
         <section className="flex flex-col gap-2">
           <div className="font-semibold">1. Program</div>
           <div className="grid grid-cols-2 gap-2">
@@ -161,16 +238,12 @@ export default function ContentUpload() {
           <input id="note" className="border rounded-lg px-3 py-3 text-base bg-white" placeholder="Yellow belts, roundhouse on pads, kids class" value={note} onChange={e => setNote(e.target.value)} disabled={running} />
         </section>
 
-        <label className="flex gap-3 items-start bg-white border rounded-lg p-3 text-sm">
-          <input type="checkbox" className="mt-1 h-5 w-5" checked={consent} onChange={e => setConsent(e.target.checked)} disabled={running} />
-          <span>Everyone in these clips is cleared for photos and video.</span>
-        </label>
 
-        <button type="button" onClick={start} disabled={running || !program || !consent || !items.length || allDone}
+        <button type="button" onClick={start} disabled={running || !program || !items.length || allDone}
           className="rounded-lg py-4 text-white font-semibold text-lg disabled:opacity-50" style={{ background: "#c41e3a" }}>
           {running ? "Uploading... keep this page open" : allDone ? "All uploaded" : `Upload ${items.filter(i => i.state !== "done").length || ""} clip${items.length === 1 ? "" : "s"}`}
         </button>
-        {!program || !consent ? <div className="text-xs text-slate-500 -mt-3">{!program ? "Pick TKD or Kickboxing. " : ""}{!consent ? "Check the consent box." : ""}</div> : null}
+        {!program ? <div className="text-xs text-slate-500 -mt-3">Pick TKD or Kickboxing.</div> : null}
         {allDone ? <button type="button" className="underline text-sm" onClick={() => { setItems([]); setNote(""); }}>Start a new batch</button> : null}
 
         <section className="flex flex-col gap-2 pt-2">
