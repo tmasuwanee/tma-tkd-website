@@ -6,13 +6,13 @@
  * by importance (Needs action > Money in > Members), with color-coded statuses and
  * programs. Click any row to look that person up across every report.
  */
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { AlertCircle, CreditCard, DollarSign, Search, Users, XCircle, ChevronDown, ChevronRight } from "lucide-react";
+import { AlertCircle, CreditCard, DollarSign, Search, Users, XCircle, ChevronDown, ChevronRight, Minus, X, Maximize2 } from "lucide-react";
 
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 
@@ -185,6 +185,154 @@ function Legend() {
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// Member popup: docked bottom-right like a Gmail compose window. Up to 3 open.
+// Builds a readable profile from every report row that mentions the person.
+// ---------------------------------------------------------------------------
+type Hit = { report: string; snapshotDate: string; row: Record<string, string> };
+const field = (row: Record<string, string>, re: RegExp) => Object.entries(row).find(([k, v]) => re.test(k) && v && v !== "--")?.[1] ?? "";
+const ALERT_REPORTS: Record<string, string> = {
+  "Failed Payments": "Payment failed",
+  "Unpaid Bills": "Unpaid bill",
+  "Due Now (0-14 Days)": "Due soon",
+  "Account with AutoPay Suspended": "Autopay suspended",
+  "Expiring Credit Cards (Next 60 days)": "Card expiring",
+  "Memberships with AutoPay Off (Manual)": "Pays by hand",
+};
+
+function MemberProfile({ hits }: { hits: Hit[] }) {
+  const alerts = hits.filter(h => ALERT_REPORTS[h.report]);
+  const memberships = hits.filter(h => h.report === "Memberships");
+  const payRows = hits.filter(h => /^Payments \(|Monthly Payment Report/.test(h.report));
+  const seen = new Set<string>();
+  const payments = payRows.map(h => ({
+    date: field(h.row, /payment date/i), amount: field(h.row, /payment amount|amount approved/i),
+    method: field(h.row, /payment method|payment type/i), status: field(h.row, /^status$/i) || "",
+  })).filter(p => { const k = p.date + p.amount; if (!p.date || seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, 12);
+  const billing = hits.find(h => h.report === "Billing History");
+  const months = billing ? Object.entries(billing.row).filter(([k, v]) => /'\d\d/.test(k) && v) : [];
+  const shownReports = new Set(["Memberships", "Billing History", ...Object.keys(ALERT_REPORTS)]);
+  const other = hits.filter(h => !shownReports.has(h.report) && !/^Payments \(|Monthly Payment Report/.test(h.report) && !HIDDEN.has(h.report));
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      {alerts.length ? (
+        <div className="flex flex-col gap-2">
+          {alerts.map((h, i) => {
+            const red = /Failed|Unpaid/.test(h.report);
+            const amount = field(h.row, /amount due|payment amount|last pmt amount|amount/i);
+            const date = field(h.row, /due date|payment date|last pmt date|expir/i);
+            const why = field(h.row, /confirmation code|last pmt status|status/i);
+            return (
+              <div key={i} className={`rounded border-l-4 px-3 py-2 ${red ? "border-red-600 bg-red-50" : "border-orange-500 bg-orange-50"}`}>
+                <div className={`font-semibold ${red ? "text-red-800" : "text-orange-800"}`}>{ALERT_REPORTS[h.report]}{amount ? ` · ${amount}` : ""}</div>
+                <div className="text-slate-600">{[date, why].filter(Boolean).join(" · ")}</div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded border-l-4 border-green-600 bg-green-50 px-3 py-2 text-green-800 font-medium">Nothing owed or failing</div>
+      )}
+
+      {memberships.map((h, i) => (
+        <div key={i} className="rounded border p-3 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Cell value={field(h.row, /membership label|label|plan/i)} />
+            <Cell value={field(h.row, /mbr\. status|status/i)} />
+          </div>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
+            <dt className="text-slate-500">Monthly</dt><dd className="font-medium tabular-nums">{field(h.row, /payment amount|amount/i) || "-"}</dd>
+            <dt className="text-slate-500">Autopay</dt><dd><Cell value={field(h.row, /autopay/i) || "-"} /></dd>
+            <dt className="text-slate-500">Started</dt><dd className="tabular-nums">{field(h.row, /begin date|start/i) || "-"}</dd>
+            <dt className="text-slate-500">Ends</dt><dd className="tabular-nums">{field(h.row, /end date/i) || "-"}</dd>
+          </dl>
+        </div>
+      ))}
+
+      {payments.length ? (
+        <div>
+          <div className="font-semibold mb-1">Recent payments</div>
+          <table className="w-full text-sm">
+            <tbody>
+              {payments.map((p, i) => (
+                <tr key={i} className="border-t">
+                  <td className="py-1.5 tabular-nums text-slate-600">{p.date}</td>
+                  <td className="py-1.5 tabular-nums font-medium">{p.amount}</td>
+                  <td className="py-1.5 text-slate-500">{p.method}</td>
+                  <td className="py-1.5 text-right">{p.status ? <Cell value={p.status} /> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      {months.length ? (
+        <div>
+          <div className="font-semibold mb-1">Billed by month</div>
+          <div className="grid grid-cols-4 gap-1">
+            {months.map(([m, v]) => (
+              <div key={m} className="rounded bg-slate-50 border px-2 py-1">
+                <div className="text-[11px] text-slate-500">{m}</div>
+                <div className="tabular-nums font-medium">{v}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {other.length ? (
+        <details className="rounded border">
+          <summary className="cursor-pointer px-3 py-2 font-medium">More details ({other.length})</summary>
+          <div className="flex flex-col divide-y">
+            {other.map((h, i) => (
+              <div key={i} className="px-3 py-2">
+                <div className="text-xs font-semibold text-slate-500 mb-1">{h.report}</div>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-0.5">
+                  {Object.entries(h.row).filter(([, v]) => v && v !== "--").map(([k, v]) => (
+                    <Fragment key={k}><dt className="text-slate-500">{k}</dt><dd className="tabular-nums"><Cell value={v} /></dd></Fragment>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function MemberPopup({ name, index, onClose }: { name: string; index: number; onClose: () => void }) {
+  const [min, setMin] = useState(false);
+  const [big, setBig] = useState(false);
+  const q = trpc.money.findMember.useQuery({ q: name });
+  const right = 16 + index * 436;
+  return (
+    <div
+      role="dialog" aria-label={`Member ${name}`}
+      className={`fixed bottom-0 z-50 flex flex-col bg-white border border-slate-300 rounded-t-lg shadow-2xl max-sm:!right-0 max-sm:w-full ${big ? "w-[640px]" : "w-[420px]"}`}
+      style={{ right, maxHeight: min ? undefined : big ? "88vh" : "70vh" }}
+    >
+      <div className="flex items-center gap-2 bg-[#1a2d5a] text-white px-3 py-2 rounded-t-lg cursor-pointer" onClick={() => setMin(m => !m)}>
+        <div className="flex-1 font-semibold truncate">{name}</div>
+        <button type="button" aria-label={min ? "Expand" : "Minimize"} className="p-1 rounded hover:bg-white/15" onClick={e => { e.stopPropagation(); setMin(m => !m); }}><Minus className="h-4 w-4" /></button>
+        <button type="button" aria-label="Larger" className="p-1 rounded hover:bg-white/15" onClick={e => { e.stopPropagation(); setBig(b => !b); setMin(false); }}><Maximize2 className="h-4 w-4" /></button>
+        <button type="button" aria-label="Close" className="p-1 rounded hover:bg-white/15" onClick={e => { e.stopPropagation(); onClose(); }}><X className="h-4 w-4" /></button>
+      </div>
+      {!min ? (
+        <div className="overflow-y-auto p-4">
+          {q.isLoading ? <div className="text-slate-500 text-sm">Loading...</div>
+            : !q.data?.length ? <div className="text-slate-500 text-sm">No records for {name}.</div>
+            : <MemberProfile hits={q.data as Hit[]} />}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function MoneyView() {
   const overview = trpc.money.overview.useQuery(undefined, { staleTime: 5 * 60_000 });
   const reports = trpc.money.reports.useQuery(undefined, { staleTime: 5 * 60_000 });
@@ -193,10 +341,14 @@ export default function MoneyView() {
   const lookup = trpc.money.findMember.useQuery({ q }, { enabled: q.trim().length >= 2 });
   const lookupRef = useRef<HTMLDivElement>(null);
 
-  const pick = (who: string) => {
-    setQ(who);
-    lookupRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+  const [popups, setPopups] = useState<string[]>([]);
+  const pick = (who: string) => setPopups(p => [who, ...p.filter(x => x.toLowerCase() !== who.toLowerCase())].slice(0, 3));
+  const close = (who: string) => setPopups(p => p.filter(x => x !== who));
+  const people = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const h of lookup.data ?? []) { const w = personOf(h.row); if (w) m.set(w, (m.get(w) ?? 0) + 1); }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  }, [lookup.data]);
 
   const byName = useMemo(() => new Map((reports.data ?? []).map(r => [r.name, r])), [reports.data]);
   const placed = new Set(SECTIONS.flatMap(s => s.reports.map(r => r.name)));
@@ -234,19 +386,17 @@ export default function MoneyView() {
           <CardContent className="flex flex-col gap-3">
             <div className="relative max-w-md">
               <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <Input className="pl-9" placeholder="Name, phone or email (or click any row below)" value={q} onChange={e => setQ(e.target.value)} aria-label="Member lookup" />
+              <Input className="pl-9" placeholder="Name, phone or email (or click any row below)" onKeyDown={e => { if (e.key === "Enter" && people[0]) pick(people[0][0]); }} value={q} onChange={e => setQ(e.target.value)} aria-label="Member lookup" />
             </div>
             {q.trim().length >= 2 ? (
               lookup.isLoading ? <div className="text-sm text-slate-500">Searching...</div> :
-              !lookup.data?.length ? <div className="text-sm text-slate-500">No matches in the latest reports.</div> :
-              <div className="flex flex-col gap-2">
-                {lookup.data.filter(h => !HIDDEN.has(h.report)).map((h, i) => (
-                  <div key={i} className="border rounded p-3 text-sm">
-                    <div className="font-medium mb-1">{h.report}</div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700 items-center">
-                      {Object.entries(h.row).filter(([, v]) => v).map(([k, v]) => <span key={k}><span className="text-slate-500">{k}:</span> <Cell value={v} /></span>)}
-                    </div>
-                  </div>
+              !people.length ? <div className="text-sm text-slate-500">No matches in the latest reports.</div> :
+              <div className="flex flex-wrap gap-2">
+                {people.map(([who, n]) => (
+                  <button key={who} type="button" onClick={() => pick(who)}
+                    className="rounded-full border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100 min-h-[36px]">
+                    {who} <span className="text-slate-400 tabular-nums">· {n}</span>
+                  </button>
                 ))}
               </div>
             ) : null}
@@ -280,6 +430,7 @@ export default function MoneyView() {
           {others.map(r => <ReportTable key={r.name} name={r.name} headers={r.headers} rows={r.rows} filter={filter} onPick={pick} />)}
         </section>
       ) : null}
+      {popups.map((who, i) => <MemberPopup key={who} name={who} index={i} onClose={() => close(who)} />)}
     </div>
   );
 }
