@@ -5,6 +5,7 @@ import { Route, Switch, Redirect } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
+import ContentUpload from "./pages/ContentUpload";
 import Taekwondo from "./pages/Taekwondo";
 import BJJ from "./pages/BJJ";
 import Kickboxing from "./pages/Kickboxing";
@@ -97,6 +98,7 @@ function Router() {
           Old URLs (/admin/calls, /admin/checkin, /admin/call-log,
           /admin/voice-test, /admin/controls) still resolve here. */}
       <Route path={"/call/:id"} component={CallConsole} />
+      <Route path={"/content"} component={ContentUpload} />
       <Route path={"/admin"} component={AdminShell} />
       <Route path={"/admin/:view"} component={AdminShell} />
       <Route path={"/privacy-policy"} component={PrivacyPolicy} />

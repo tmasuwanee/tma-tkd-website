@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { ZP_TABLE_SQL } from "./zp-money";
+import { CONTENT_TABLE_SQL } from "./content-uploads";
 
 /**
  * Idempotent startup migrations.
@@ -362,6 +363,11 @@ const MIGRATIONS: { name: string; sql: string }[] = [
     // 2026-12-07: Zen Planner report snapshots from the nightly droplet export.
     name: "zpReports.create",
     sql: ZP_TABLE_SQL,
+  },
+  {
+    // 2026-12-07: clips Rony uploads for the content engine (tusd on the droplet).
+    name: "contentClips.create",
+    sql: CONTENT_TABLE_SQL,
   },
 ];
 

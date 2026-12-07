@@ -1,0 +1,190 @@
+/**
+ * /content (2026-12-07). Rony's clip upload page for the TMA Content Engine.
+ * Phone-first. Log in, pick TKD or Kickboxing, optional note, confirm consent,
+ * pick clips, watch them upload (resumable) to media.tmatkd.com.
+ */
+import { useEffect, useRef, useState } from "react";
+import * as tus from "tus-js-client";
+
+type Me = { name: string; role: string };
+type Item = { id: string; file: File; pct: number; state: "waiting" | "uploading" | "done" | "error"; error?: string };
+type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string };
+
+const NAVY = "#1a2d5a";
+const mb = (n: number) => `${(n / 1048576).toFixed(n > 104857600 ? 0 : 1)} MB`;
+const STATUS: Record<string, { label: string; cls: string }> = {
+  uploaded: { label: "Uploaded", cls: "bg-slate-100 text-slate-700" },
+  analyzing: { label: "Analyzing", cls: "bg-blue-100 text-blue-800" },
+  tagged: { label: "Tagged", cls: "bg-green-100 text-green-800" },
+  check: { label: "Check this", cls: "bg-orange-100 text-orange-800" },
+};
+
+function Login({ onDone }: { onDone: (m: Me) => void }) {
+  const [username, setU] = useState("");
+  const [password, setP] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr("");
+    const r = await fetch("/api/staff/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }), credentials: "include" });
+    const j = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (r.ok && j.ok) onDone({ name: j.name, role: j.role }); else setErr(j.error || "Could not log in");
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4 max-w-sm w-full">
+      <h1 className="text-2xl font-semibold" style={{ color: NAVY }}>TMA Content Upload</h1>
+      <label className="flex flex-col gap-1 text-sm font-medium">Username
+        <input className="border rounded-lg px-3 py-3 text-base" autoCapitalize="none" autoComplete="username" value={username} onChange={e => setU(e.target.value)} />
+      </label>
+      <label className="flex flex-col gap-1 text-sm font-medium">Password
+        <input className="border rounded-lg px-3 py-3 text-base" type="password" autoComplete="current-password" value={password} onChange={e => setP(e.target.value)} />
+      </label>
+      {err ? <div className="text-sm text-red-700">{err}</div> : null}
+      <button type="submit" disabled={busy} className="rounded-lg py-3 text-white font-semibold disabled:opacity-60" style={{ background: NAVY }}>{busy ? "Logging in..." : "Log in"}</button>
+    </form>
+  );
+}
+
+export default function ContentUpload() {
+  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [program, setProgram] = useState<"tkd" | "kickboxing" | "">("");
+  const [note, setNote] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [items, setItems] = useState<Item[]>([]);
+  const [running, setRunning] = useState(false);
+  const [clips, setClips] = useState<Clip[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const loadClips = () => fetch("/api/content/clips", { credentials: "include" }).then(r => r.ok ? r.json() : { clips: [] }).then(j => setClips(j.clips ?? [])).catch(() => {});
+  useEffect(() => {
+    fetch("/api/staff/me", { credentials: "include" }).then(async r => setMe(r.ok ? await r.json() : null)).catch(() => setMe(null));
+  }, []);
+  useEffect(() => { if (me) loadClips(); }, [me]);
+
+  const update = (id: string, patch: Partial<Item>) => setItems(xs => xs.map(x => x.id === id ? { ...x, ...patch } : x));
+
+  const start = async () => {
+    if (!program || !consent || !items.length) return;
+    setRunning(true);
+    const t = await fetch("/api/content/upload-token", { method: "POST", credentials: "include" }).then(r => r.json()).catch(() => null);
+    if (!t?.token) { setRunning(false); alert("Your login expired. Refresh and log in again."); return; }
+    const batchId = Math.random().toString(36).slice(2, 12);
+    let ok = 0;
+    for (const it of items.filter(i => i.state !== "done")) {
+      update(it.id, { state: "uploading", pct: 0, error: undefined });
+      const done = await new Promise<boolean>(resolve => {
+        const up = new tus.Upload(it.file, {
+          endpoint: t.endpoint,
+          chunkSize: 2 * 1024 * 1024, // small chunks: the droplet proxy allows 30s per request, so weak phone signal still fits
+          retryDelays: [0, 2000, 5000, 10000, 20000, 30000],
+          metadata: { filename: it.file.name, filetype: it.file.type || "video/mp4", program, note, consent: "yes", token: t.token, batchId },
+          onProgress: (sent, total) => update(it.id, { pct: Math.round((sent / total) * 100) }),
+          onSuccess: () => { update(it.id, { state: "done", pct: 100 }); resolve(true); },
+          onError: err => {
+            let msg = "Upload failed";
+            try { msg = JSON.parse((err as any)?.originalResponse?.getBody?.() ?? "{}").error || msg; } catch { /* keep default */ }
+            update(it.id, { state: "error", error: msg }); resolve(false);
+          },
+        });
+        up.findPreviousUploads().then(prev => { if (prev.length) up.resumeFromPreviousUpload(prev[0]); up.start(); });
+      });
+      if (done) ok++;
+    }
+    if (ok) await fetch("/api/content/batch-done", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count: ok, program }) }).catch(() => {});
+    setRunning(false);
+    loadClips();
+  };
+
+  if (me === undefined) return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
+  if (!me) return <div className="min-h-screen flex items-start justify-center p-6 pt-16 bg-slate-50"><Login onDone={setMe} /></div>;
+
+  const allDone = items.length > 0 && items.every(i => i.state === "done");
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="px-4 py-3 text-white flex items-center justify-between" style={{ background: NAVY }}>
+        <div className="font-semibold">TMA Content Upload</div>
+        <div className="text-sm text-white/80">{me.name}</div>
+      </header>
+      <main className="max-w-xl mx-auto p-4 flex flex-col gap-5">
+        <section className="flex flex-col gap-2">
+          <div className="font-semibold">1. Program</div>
+          <div className="grid grid-cols-2 gap-2">
+            {([["tkd", "TKD"], ["kickboxing", "Kickboxing"]] as const).map(([v, label]) => (
+              <button key={v} type="button" onClick={() => setProgram(v)} disabled={running}
+                className={`rounded-lg py-4 font-semibold border-2 ${program === v ? "text-white" : "bg-white text-slate-800 border-slate-300"}`}
+                style={program === v ? { background: v === "kickboxing" ? NAVY : "#0284c7", borderColor: v === "kickboxing" ? NAVY : "#0284c7" } : undefined}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="flex flex-col gap-2">
+          <label className="font-semibold" htmlFor="note">2. Note (optional)</label>
+          <input id="note" className="border rounded-lg px-3 py-3 text-base bg-white" placeholder="Yellow belts, roundhouse on pads, kids class" value={note} onChange={e => setNote(e.target.value)} disabled={running} />
+        </section>
+
+        <section className="flex flex-col gap-2">
+          <div className="font-semibold">3. Clips</div>
+          <input ref={fileRef} type="file" accept="video/*" multiple className="hidden"
+            onChange={e => { const fs = Array.from(e.target.files ?? []); setItems(xs => [...xs, ...fs.map(f => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f, pct: 0, state: "waiting" as const }))].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i)); e.target.value = ""; }} />
+          <button type="button" onClick={() => fileRef.current?.click()} disabled={running} className="rounded-lg py-4 border-2 border-dashed border-slate-400 bg-white font-semibold text-slate-700">
+            + Choose clips from your phone
+          </button>
+          {items.length ? (
+            <ul className="flex flex-col gap-2">
+              {items.map(it => (
+                <li key={it.id} className="bg-white border rounded-lg p-3">
+                  <div className="flex justify-between gap-2 text-sm">
+                    <span className="truncate font-medium">{it.file.name}</span>
+                    <span className="text-slate-500 tabular-nums flex-none">{mb(it.file.size)}</span>
+                  </div>
+                  <div className="h-2 bg-slate-100 rounded mt-2 overflow-hidden">
+                    <div className={`h-full ${it.state === "error" ? "bg-red-500" : it.state === "done" ? "bg-green-600" : "bg-sky-600"}`} style={{ width: `${it.pct}%` }} />
+                  </div>
+                  <div className="text-xs mt-1 text-slate-500">
+                    {it.state === "waiting" ? "Ready" : it.state === "uploading" ? `Uploading ${it.pct}%` : it.state === "done" ? "Uploaded" : <span className="text-red-700">{it.error}</span>}
+                    {it.state === "waiting" && !running ? <button type="button" className="ml-3 underline" onClick={() => setItems(xs => xs.filter(x => x.id !== it.id))}>Remove</button> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+
+        <label className="flex gap-3 items-start bg-white border rounded-lg p-3 text-sm">
+          <input type="checkbox" className="mt-1 h-5 w-5" checked={consent} onChange={e => setConsent(e.target.checked)} disabled={running} />
+          <span>Everyone in these clips is cleared for photos and video.</span>
+        </label>
+
+        <button type="button" onClick={start} disabled={running || !program || !consent || !items.length || allDone}
+          className="rounded-lg py-4 text-white font-semibold text-lg disabled:opacity-50" style={{ background: "#c41e3a" }}>
+          {running ? "Uploading... keep this page open" : allDone ? "All uploaded" : `Upload ${items.filter(i => i.state !== "done").length || ""} clip${items.length === 1 ? "" : "s"}`}
+        </button>
+        {!program || !consent ? <div className="text-xs text-slate-500 -mt-3">{!program ? "Pick TKD or Kickboxing. " : ""}{!consent ? "Check the consent box." : ""}</div> : null}
+        {allDone ? <button type="button" className="underline text-sm" onClick={() => { setItems([]); setNote(""); }}>Start a new batch</button> : null}
+
+        <section className="flex flex-col gap-2 pt-2">
+          <div className="font-semibold">Recent uploads</div>
+          {!clips.length ? <div className="text-sm text-slate-500">Nothing yet.</div> : (
+            <ul className="flex flex-col divide-y bg-white border rounded-lg">
+              {clips.map(c => {
+                const st = STATUS[c.status] ?? STATUS.uploaded;
+                return (
+                  <li key={c.id} className="p-3 flex items-center justify-between gap-2 text-sm">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">{c.fileName ?? `Clip ${c.id}`}</div>
+                      <div className="text-xs text-slate-500">{c.program === "kickboxing" ? "Kickboxing" : "TKD"} · {new Date(c.createdAt).toLocaleString()}</div>
+                    </div>
+                    <span className={`flex-none rounded px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}

@@ -6,6 +6,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerApiRoutes } from "../api-routes";
 import { registerZpRoutes } from "../zp-money";
+import { registerContentRoutes } from "../content-uploads";
 import type { Request, Response } from "express";
 import { syncAdInsights } from "../facebook-ads";
 import { registerStorageProxy } from "./storageProxy";
@@ -82,6 +83,7 @@ async function startServer() {
   registerOAuthRoutes(app);
   registerApiRoutes(app);
   registerZpRoutes(app);
+  registerContentRoutes(app);
   // Voice agent (Retell) custom-function tools: resolve-date, check-availability,
   // book-trial, route-to-human. Shared-secret protected (VOICE_AGENT_SHARED_SECRET).
   registerVoiceRoutes(app);
