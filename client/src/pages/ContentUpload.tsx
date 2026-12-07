@@ -7,8 +7,8 @@ import { useEffect, useRef, useState } from "react";
 import * as tus from "tus-js-client";
 
 type Me = { name: string; role: string };
-type Item = { id: string; file: File; pct: number; state: "waiting" | "uploading" | "done" | "error"; error?: string };
-type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string; tagsJson: string | null; aiDescription: string | null; checkReason: string | null; durationSec?: number | null; playUrl?: string | null; thumbUrl?: string | null };
+type Item = { id: string; file: File; pct: number; state: "waiting" | "uploading" | "done" | "error"; error?: string; title: string };
+type Clip = { id: number; fileName: string | null; sizeBytes: number | null; program: string; note: string | null; uploader: string; status: string; createdAt: string; tagsJson: string | null; aiDescription: string | null; checkReason: string | null; durationSec?: number | null; playUrl?: string | null; thumbUrl?: string | null; title?: string | null; titleSource?: string | null };
 
 function tagList(c: Clip): string[] {
   try {
@@ -54,6 +54,36 @@ function Login({ onDone }: { onDone: (m: Me) => void }) {
 }
 
 
+function ClipTitle({ c }: { c: Clip }) {
+  const [title, setTitle] = useState(c.title ?? "");
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    await fetch("/api/content/clip-title", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: c.id, title }) }).catch(() => {});
+    setSaving(false); setEditing(false);
+  };
+  if (editing) {
+    return (
+      <form className="flex gap-2" onSubmit={e => { e.preventDefault(); save(); }}>
+        <input autoFocus className="flex-1 border rounded-md px-2 py-1.5 text-sm" value={title} onChange={e => setTitle(e.target.value)} aria-label="Clip name" />
+        <button type="submit" disabled={saving} className="rounded-md px-3 text-sm font-semibold text-white" style={{ background: NAVY }}>{saving ? "..." : "Save"}</button>
+      </form>
+    );
+  }
+  return (
+    <div className="flex items-start justify-between gap-2">
+      <div className="min-w-0">
+        <div className="font-semibold truncate">{title || "Untitled clip"}</div>
+        {c.titleSource === "auto" && title ? <div className="text-[11px] text-slate-500">Named automatically</div> : null}
+      </div>
+      <button type="button" onClick={() => setEditing(true)} className="flex-none text-slate-500 hover:text-slate-900 p-1" aria-label="Rename clip">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+      </button>
+    </div>
+  );
+}
+
 function ClipCard({ c }: { c: Clip }) {
   const [playing, setPlaying] = useState(false);
   const [noThumb, setNoThumb] = useState(false);
@@ -76,6 +106,7 @@ function ClipCard({ c }: { c: Clip }) {
         )}
       </div>
       <div className="p-3 flex flex-col gap-1.5 text-sm">
+        <ClipTitle c={c} />
         <div className="flex items-center justify-between gap-2">
           <span className={`rounded px-2 py-0.5 text-xs font-semibold ${c.program === "kickboxing" ? "bg-[#1a2d5a] text-white" : "bg-sky-100 text-sky-900"}`}>{c.program === "kickboxing" ? "Kickboxing" : "TKD"}</span>
           <span className={`rounded px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
@@ -105,7 +136,7 @@ function Library() {
   const shown = clips.filter(c =>
     (program === "all" || c.program === program) &&
     (status === "all" || c.status === status) &&
-    (!f || [c.fileName, c.note, c.aiDescription, c.tagsJson, c.uploader].join(" ").toLowerCase().includes(f)));
+    (!f || [c.title, c.fileName, c.note, c.aiDescription, c.tagsJson, c.uploader].join(" ").toLowerCase().includes(f)));
   const pill = (active: boolean) => `rounded-full px-3 py-1.5 text-sm border min-h-[36px] ${active ? "bg-[#1a2d5a] text-white border-[#1a2d5a]" : "bg-white text-slate-700 border-slate-300"}`;
   return (
     <div className="flex flex-col gap-3">
@@ -140,6 +171,15 @@ export default function ContentUpload() {
   useEffect(() => { if (me) loadClips(); }, [me]);
 
   const update = (id: string, patch: Partial<Item>) => setItems(xs => xs.map(x => x.id === id ? { ...x, ...patch } : x));
+  const titlesRef = useRef<Record<string, string>>({});
+  const setTitle = (id: string, title: string) => { titlesRef.current[id] = title; update(id, { title }); };
+  const saveTitleByUpload = async (uploadId: string, title: string) => {
+    for (let i = 0; i < 4; i++) { // the server records the clip a moment after the upload finishes
+      const r = await fetch("/api/content/clip-title", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uploadId, title }) }).then(r => r.json()).catch(() => null);
+      if (r?.updated) return;
+      await new Promise(res => setTimeout(res, 1500));
+    }
+  };
 
   const start = async () => {
     if (!program || !items.length) return;
@@ -155,9 +195,16 @@ export default function ContentUpload() {
           endpoint: t.endpoint,
           chunkSize: 2 * 1024 * 1024, // small chunks: the droplet proxy allows 30s per request, so weak phone signal still fits
           retryDelays: [0, 2000, 5000, 10000, 20000, 30000],
-          metadata: { filename: it.file.name, filetype: it.file.type || "video/mp4", program, note, token: t.token, batchId },
+          metadata: { filename: it.file.name, filetype: it.file.type || "video/mp4", program, note, token: t.token, batchId, title: it.title.trim() },
           onProgress: (sent, total) => update(it.id, { pct: Math.round((sent / total) * 100) }),
-          onSuccess: () => { update(it.id, { state: "done", pct: 100 }); resolve(true); },
+          onSuccess: () => {
+            update(it.id, { state: "done", pct: 100 });
+            // Name may have been edited while uploading: save the latest one once the clip is recorded.
+            const uploadId = (up.url ?? "").split("/").pop();
+            const latest = titlesRef.current[it.id];
+            if (uploadId && latest !== undefined) saveTitleByUpload(uploadId, latest);
+            resolve(true);
+          },
           onError: err => {
             let msg = "Upload failed";
             try { msg = JSON.parse((err as any)?.originalResponse?.getBody?.() ?? "{}").error || msg; } catch { /* keep default */ }
@@ -208,7 +255,7 @@ export default function ContentUpload() {
         <section className="flex flex-col gap-2">
           <div className="font-semibold">2. Clips</div>
           <input ref={fileRef} type="file" accept="video/*" multiple className="hidden"
-            onChange={e => { const fs = Array.from(e.target.files ?? []); setItems(xs => [...xs, ...fs.map(f => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f, pct: 0, state: "waiting" as const }))].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i)); e.target.value = ""; }} />
+            onChange={e => { const fs = Array.from(e.target.files ?? []); setItems(xs => [...xs, ...fs.map(f => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f, pct: 0, state: "waiting" as const, title: "" }))].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i)); e.target.value = ""; }} />
           <button type="button" onClick={() => fileRef.current?.click()} disabled={running} className="rounded-lg py-4 border-2 border-dashed border-slate-400 bg-white font-semibold text-slate-700">
             + Choose clips from your phone
           </button>
@@ -220,6 +267,8 @@ export default function ContentUpload() {
                     <span className="truncate font-medium">{it.file.name}</span>
                     <span className="text-slate-500 tabular-nums flex-none">{mb(it.file.size)}</span>
                   </div>
+                  <input className="mt-2 w-full border rounded-md px-2 py-2 text-sm" placeholder="Name this clip (optional)" value={it.title}
+                    onChange={e => setTitle(it.id, e.target.value)} disabled={it.state === "done"} aria-label={`Name for ${it.file.name}`} />
                   <div className="h-2 bg-slate-100 rounded mt-2 overflow-hidden">
                     <div className={`h-full ${it.state === "error" ? "bg-red-500" : it.state === "done" ? "bg-green-600" : "bg-sky-600"}`} style={{ width: `${it.pct}%` }} />
                   </div>
@@ -255,7 +304,7 @@ export default function ContentUpload() {
                 return (
                   <li key={c.id} className="p-3 flex items-start justify-between gap-2 text-sm">
                     <div className="min-w-0">
-                      <div className="truncate font-medium">{c.fileName ?? `Clip ${c.id}`}</div>
+                      <div className="truncate font-medium">{c.title || c.fileName || `Clip ${c.id}`}</div>
                       <div className="text-xs text-slate-500">{c.program === "kickboxing" ? "Kickboxing" : "TKD"} · {new Date(c.createdAt).toLocaleString()}</div>
                       {c.checkReason ? <div className="text-xs text-orange-800 mt-1">{c.checkReason}</div> : null}
                       {c.aiDescription ? <div className="text-xs text-slate-700 mt-1">{c.aiDescription}</div> : null}

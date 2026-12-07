@@ -50,6 +50,8 @@ export const CONTENT_COLUMN_SQL: { name: string; sql: string }[] = [
   { name: "contentClips.transcript", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS transcript TEXT NULL" },
   { name: "contentClips.checkReason", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS checkReason VARCHAR(400) NULL" },
   { name: "contentClips.analyzedAt", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS analyzedAt DATETIME NULL" },
+  { name: "contentClips.title", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS title VARCHAR(160) NULL" },
+  { name: "contentClips.titleSource", sql: "ALTER TABLE contentClips ADD COLUMN IF NOT EXISTS titleSource VARCHAR(10) NULL" },
 ];
 
 const STAFF_COOKIE = "tma_staff";
@@ -164,10 +166,11 @@ export function registerContentRoutes(app: Express): void {
         const db = await getDb();
         if (db) {
           await db.execute(sql`
-            INSERT INTO contentClips (uploadId, batchId, filePath, fileName, sizeBytes, program, note, uploader, status)
+            INSERT INTO contentClips (uploadId, batchId, filePath, fileName, sizeBytes, program, note, uploader, status, title, titleSource)
             VALUES (${String(up.ID ?? "")}, ${String(meta.batchId ?? "").slice(0, 40) || null}, ${String(up.Storage?.Path ?? "") || null},
                     ${String(meta.filename ?? "").slice(0, 255) || null}, ${Number(up.Size) || null}, ${program},
-                    ${String(meta.note ?? "").slice(0, 2000) || null}, ${uploader}, 'uploaded')
+                    ${String(meta.note ?? "").slice(0, 2000) || null}, ${uploader}, 'uploaded',
+                    ${String(meta.title ?? "").trim().slice(0, 160) || null}, ${String(meta.title ?? "").trim() ? "user" : null})
             ON DUPLICATE KEY UPDATE status = status`);
         }
       } catch (e: any) {
@@ -236,7 +239,7 @@ export function registerContentRoutes(app: Express): void {
     if (!db) return res.json({ ok: true, clips: [] });
     const limit = Math.max(1, Math.min(1000, Number(req.query.limit) || 60));
     const [rows]: any = await db.execute(sql`
-      SELECT id, uploadId, fileName, sizeBytes, program, note, uploader, status, createdAt, tagsJson, aiDescription, checkReason, durationSec
+      SELECT id, uploadId, fileName, sizeBytes, program, note, uploader, status, createdAt, tagsJson, aiDescription, checkReason, durationSec, title, titleSource
       FROM contentClips ORDER BY createdAt DESC LIMIT ${limit}`);
     // Short-lived signed links: media.tmatkd.com asks /api/content/media-auth before serving.
     const exp = Date.now() + 6 * 60 * 60 * 1000;
@@ -246,6 +249,52 @@ export function registerContentRoutes(app: Express): void {
       thumbUrl: `https://media.tmatkd.com/thumbs/${c.id}.jpg?t=${sign(`thumb|${c.id}|${exp}`)}`,
     }));
     res.json({ ok: true, clips });
+  });
+
+  // Rename a clip (Rony or an admin). By clip id, or by tus uploadId right after an upload.
+  app.post("/api/content/clip-title", async (req: Request, res: Response) => {
+    const u = contentUser(req);
+    if (!u) return res.status(401).json({ ok: false });
+    const title = String(req.body?.title ?? "").trim().slice(0, 160);
+    const id = Number(req.body?.id) || 0;
+    const uploadId = String(req.body?.uploadId ?? "").slice(0, 100);
+    if (!id && !uploadId) return res.status(400).json({ ok: false, error: "need id or uploadId" });
+    const db = await getDb();
+    if (!db) return res.status(503).json({ ok: false });
+    const [r]: any = id
+      ? await db.execute(sql`UPDATE contentClips SET title = ${title || null}, titleSource = ${title ? "user" : null} WHERE id = ${id}`)
+      : await db.execute(sql`UPDATE contentClips SET title = ${title || null}, titleSource = ${title ? "user" : null} WHERE uploadId = ${uploadId}`);
+    res.json({ ok: true, updated: Number(r?.affectedRows ?? 0) });
+  });
+
+  // Auto-naming (a scheduled Claude session on Arfa's plan, no API spend): list unnamed clips
+  // that already have frames, then save a title. Never overwrites a name a person typed.
+  app.get("/api/content/untitled", async (req: Request, res: Response) => {
+    if (!hookSecretOk(req)) return res.status(401).json({ ok: false });
+    const db = await getDb();
+    if (!db) return res.json({ ok: true, clips: [] });
+    const [rows]: any = await db.execute(sql`
+      SELECT id, fileName, program, note, aiDescription, LEFT(transcript, 400) AS transcript, durationSec
+      FROM contentClips WHERE (title IS NULL OR title = '') AND durationSec IS NOT NULL
+      ORDER BY createdAt ASC LIMIT 25`);
+    res.json({ ok: true, clips: rows });
+  });
+
+  app.post("/api/content/auto-title", async (req: Request, res: Response) => {
+    if (!hookSecretOk(req)) return res.status(401).json({ ok: false });
+    const items: { id: number; title: string }[] = Array.isArray(req.body?.items) ? req.body.items : [];
+    const db = await getDb();
+    if (!db) return res.status(503).json({ ok: false });
+    let updated = 0;
+    for (const it of items.slice(0, 50)) {
+      const title = String(it?.title ?? "").trim().slice(0, 160);
+      if (!Number(it?.id) || !title) continue;
+      const [r]: any = await db.execute(sql`
+        UPDATE contentClips SET title = ${title}, titleSource = 'auto'
+        WHERE id = ${Number(it.id)} AND (title IS NULL OR title = '')`);
+      updated += Number(r?.affectedRows ?? 0);
+    }
+    res.json({ ok: true, updated });
   });
 
   // Caddy forward_auth for media.tmatkd.com downloads and thumbnails (GET only).
