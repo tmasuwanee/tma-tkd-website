@@ -127,13 +127,9 @@ export default function ContentUpload() {
           </div>
         </section>
 
-        <section className="flex flex-col gap-2">
-          <label className="font-semibold" htmlFor="note">2. Note (optional)</label>
-          <input id="note" className="border rounded-lg px-3 py-3 text-base bg-white" placeholder="Yellow belts, roundhouse on pads, kids class" value={note} onChange={e => setNote(e.target.value)} disabled={running} />
-        </section>
 
         <section className="flex flex-col gap-2">
-          <div className="font-semibold">3. Clips</div>
+          <div className="font-semibold">2. Clips</div>
           <input ref={fileRef} type="file" accept="video/*" multiple className="hidden"
             onChange={e => { const fs = Array.from(e.target.files ?? []); setItems(xs => [...xs, ...fs.map(f => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f, pct: 0, state: "waiting" as const }))].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i)); e.target.value = ""; }} />
           <button type="button" onClick={() => fileRef.current?.click()} disabled={running} className="rounded-lg py-4 border-2 border-dashed border-slate-400 bg-white font-semibold text-slate-700">
@@ -158,6 +154,11 @@ export default function ContentUpload() {
               ))}
             </ul>
           ) : null}
+        </section>
+
+        <section className="flex flex-col gap-2">
+          <label className="font-semibold" htmlFor="note">3. Note (optional)</label>
+          <input id="note" className="border rounded-lg px-3 py-3 text-base bg-white" placeholder="Yellow belts, roundhouse on pads, kids class" value={note} onChange={e => setNote(e.target.value)} disabled={running} />
         </section>
 
         <label className="flex gap-3 items-start bg-white border rounded-lg p-3 text-sm">
