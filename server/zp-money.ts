@@ -237,6 +237,12 @@ export function sumColumn(rep: ZpReport | undefined, hints: RegExp): { total: nu
   return { total: Math.round(total * 100) / 100, column: col };
 }
 
+/** Row count without a trailing "Total" summary row. */
+function realCount(rep: ZpReport | undefined): number {
+  if (!rep) return 0;
+  return rep.rows.filter(r => !/^(grand\s)?totals?:?$/i.test(String(Object.values(r)[0] ?? "").trim())).length;
+}
+
 /** Headline numbers for the Money page and the connector. */
 export async function zpOverview() {
   const reports = await latestZpReports();
@@ -252,13 +258,13 @@ export async function zpOverview() {
   return {
     updated,
     reportCount: reports.length,
-    pastDue: { ...sumColumn(unpaid, /amount due|balance|amount/i), count: unpaid?.rowCount ?? 0 },
-    dueNext14: { ...sumColumn(dueNow, /amount due|balance|amount/i), count: dueNow?.rowCount ?? 0 },
-    failedPayments: { ...sumColumn(failed, /amount/i), count: failed?.rowCount ?? 0 },
-    autopaySuspended: suspended?.rowCount ?? 0,
-    expiringCards: expiring?.rowCount ?? 0,
-    manualPayers: manual?.rowCount ?? 0,
-    activeStudents: active?.rowCount ?? 0,
+    pastDue: { ...sumColumn(unpaid, /amount due|balance|amount/i), count: realCount(unpaid) },
+    dueNext14: { ...sumColumn(dueNow, /amount due|balance|amount/i), count: realCount(dueNow) },
+    failedPayments: { ...sumColumn(failed, /amount/i), count: realCount(failed) },
+    autopaySuspended: realCount(suspended),
+    expiringCards: realCount(expiring),
+    manualPayers: realCount(manual),
+    activeStudents: realCount(active),
     reports: reports.map(r => ({ name: r.name, snapshotDate: r.snapshotDate, rowCount: r.rowCount })),
   };
 }

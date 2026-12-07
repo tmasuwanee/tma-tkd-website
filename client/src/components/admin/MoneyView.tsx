@@ -2,11 +2,11 @@
  * MoneyView (2026-12-07)
  *
  * Owner money page fed by the nightly Zen Planner export (droplet -> /api/zp/ingest).
- * Top: the numbers that need action (past due, failed payments, suspended autopay,
- * expiring cards). Middle: look up any member across every report. Bottom: every
- * exported report as a searchable table.
+ * Top: the numbers that need action. Then member lookup. Then every report, grouped
+ * by importance (Needs action > Money in > Members), with color-coded statuses and
+ * programs. Click any row to look that person up across every report.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,10 +16,102 @@ import { AlertCircle, CreditCard, DollarSign, Search, Users, XCircle, ChevronDow
 
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 
-function Stat({ label, value, sub, icon: Icon, tone }: { label: string; value: string; sub?: string; icon: any; tone: "red" | "amber" | "neutral" }) {
-  const toneCls = tone === "red" ? "text-red-700" : tone === "amber" ? "text-amber-700" : "text-slate-900";
+// Report order = importance. `open` = expanded on load.
+const SECTIONS: { title: string; hint: string; reports: { name: string; open?: boolean }[] }[] = [
+  {
+    title: "Needs action",
+    hint: "Money owed or about to fail. Work these first.",
+    reports: [
+      { name: "Failed Payments", open: true },
+      { name: "Due Now (0-14 Days)", open: true },
+      { name: "Unpaid Bills" },
+      { name: "Account with AutoPay Suspended" },
+      { name: "Expiring Credit Cards (Next 60 days)" },
+      { name: "Memberships with AutoPay Off (Manual)" },
+    ],
+  },
+  {
+    title: "Money in",
+    hint: "What TMA has collected and what is expected.",
+    reports: [
+      { name: "Profit & Loss Statement" },
+      { name: "Monthly Payment Report" },
+      { name: "Monthly Revenue by Membership Option" },
+      { name: "Projected Earnings" },
+      { name: "Payments (Last 90 Days)" },
+      { name: "Payments (Year To Date)" },
+      { name: "Billing History" },
+      { name: "Student Rate Report" },
+    ],
+  },
+  {
+    title: "Members",
+    hint: "Who is enrolled, joining, pausing and leaving.",
+    reports: [
+      { name: "Memberships" },
+      { name: "Active Attending Students (Current Students)" },
+      { name: "New Signups (90 days)" },
+      { name: "Canceled Membership Last 30 Days" },
+      { name: "Holds (Current)" },
+      { name: "Retention Summary" },
+      { name: "Drops By Reason" },
+    ],
+  },
+];
+// Exported but not useful on this page (layout does not survive as a table).
+const HIDDEN = new Set(["Attendance Summary"]);
+
+// Color coding. Statuses: red declined, orange error, blue manual/off, green paid.
+// Programs: navy kickboxing, light blue taekwondo, green BJJ, amber after school.
+const STATUS_STYLES: [RegExp, string][] = [
+  [/^declined$/i, "bg-red-100 text-red-800 border-red-200"],
+  [/^(error|failed|returned)$/i, "bg-orange-100 text-orange-800 border-orange-200"],
+  [/^(off|manual|autopay off|suspended)$/i, "bg-blue-100 text-blue-800 border-blue-200"],
+  [/^(approved|paid|settled|success(ful)?|on|active|current)$/i, "bg-green-50 text-green-700 border-green-200"],
+  [/^(pending|hold|on hold)$/i, "bg-amber-50 text-amber-800 border-amber-200"],
+];
+const PROGRAM_STYLES: [RegExp, string][] = [
+  [/kick\s?boxing/i, "bg-[#1a2d5a] text-white border-[#1a2d5a]"],
+  [/\bbjj\b|jiu[\s-]?jitsu/i, "bg-emerald-100 text-emerald-900 border-emerald-200"],
+  [/after\s?school/i, "bg-amber-100 text-amber-900 border-amber-200"],
+  [/tae\s?kwon\s?do|taekwondo|\btkd\b/i, "bg-sky-100 text-sky-900 border-sky-200"],
+];
+const RED_ROW = /^(declined|error|failed|returned)$/i;
+
+function chipClass(value: string): string | null {
+  const v = value.trim();
+  if (!v || v.length > 60) return null;
+  for (const [re, cls] of STATUS_STYLES) if (re.test(v)) return cls;
+  for (const [re, cls] of PROGRAM_STYLES) if (re.test(v)) return cls;
+  return null;
+}
+
+function Cell({ value }: { value: string }) {
+  const cls = chipClass(value);
+  if (!cls) return <>{value}</>;
+  return <span className={`inline-block rounded border px-2 py-0.5 text-xs font-medium ${cls}`}>{value}</span>;
+}
+
+/** Best guess at the person this row is about, for the click-to-look-up. */
+function personOf(row: Record<string, string>): string {
+  const get = (re: RegExp) => Object.entries(row).find(([k, v]) => re.test(k) && v)?.[1];
+  const first = get(/^first\s?name$/i);
+  const last = get(/^last\s?name$/i);
+  if (first || last) return `${first ?? ""} ${last ?? ""}`.trim();
+  return get(/family\s?name|full\s?name|^name$|member|student|person|customer/i) ?? "";
+}
+
+function isTotalRow(row: Record<string, string>): boolean {
+  const first = Object.values(row)[0] ?? "";
+  return /^(grand\s)?totals?:?$/i.test(first.trim());
+}
+
+function Stat({ label, value, sub, icon: Icon, tone }: { label: string; value: string; sub?: string; icon: any; tone: "red" | "amber" | "blue" }) {
+  const toneCls = tone === "red" ? "text-red-700" : tone === "amber" ? "text-orange-700" : "text-blue-700";
+  const bar = tone === "red" ? "bg-red-600" : tone === "amber" ? "bg-orange-500" : "bg-blue-600";
   return (
-    <Card>
+    <Card className="overflow-hidden">
+      <div className={`h-1 ${bar}`} />
       <CardContent className="p-4 flex flex-col gap-1">
         <div className="flex items-center gap-2 text-sm text-slate-600"><Icon className="h-4 w-4" />{label}</div>
         <div className={`text-2xl font-semibold tabular-nums ${toneCls}`}>{value}</div>
@@ -29,20 +121,27 @@ function Stat({ label, value, sub, icon: Icon, tone }: { label: string; value: s
   );
 }
 
-function ReportTable({ name, headers, rows, filter }: { name: string; headers: string[]; rows: Record<string, string>[]; filter: string }) {
-  const [open, setOpen] = useState(false);
+function ReportTable({ name, headers, rows, filter, defaultOpen, onPick }: {
+  name: string; headers: string[]; rows: Record<string, string>[]; filter: string; defaultOpen?: boolean; onPick: (who: string) => void;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen);
   const shown = useMemo(() => {
     const f = filter.trim().toLowerCase();
     return f ? rows.filter(r => Object.values(r).join(" ").toLowerCase().includes(f)) : rows;
   }, [rows, filter]);
+  const count = rows.filter(r => !isTotalRow(r)).length;
+  const alerts = rows.filter(r => Object.values(r).some(v => RED_ROW.test(v.trim()))).length;
   return (
     <Card>
-      <button type="button" className="w-full text-left" onClick={() => setOpen(o => !o)}>
-        <CardHeader className="py-3 flex flex-row items-center justify-between">
+      <button type="button" className="w-full text-left" onClick={() => setOpen(o => !o)} aria-expanded={open}>
+        <CardHeader className="py-3 flex flex-row items-center justify-between gap-2">
           <CardTitle className="text-base flex items-center gap-2">
             {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{name}
           </CardTitle>
-          <Badge variant="secondary" className="tabular-nums">{filter ? `${shown.length} of ${rows.length}` : rows.length} rows</Badge>
+          <div className="flex items-center gap-2">
+            {alerts ? <Badge className="bg-red-100 text-red-800 hover:bg-red-100 tabular-nums">{alerts} declined or error</Badge> : null}
+            <Badge variant="secondary" className="tabular-nums">{filter ? `${shown.length} of ${count}` : count} rows</Badge>
+          </div>
         </CardHeader>
       </button>
       {open ? (
@@ -51,9 +150,21 @@ function ReportTable({ name, headers, rows, filter }: { name: string; headers: s
             <Table>
               <TableHeader><TableRow>{headers.map(h => <TableHead key={h} className="whitespace-nowrap">{h}</TableHead>)}</TableRow></TableHeader>
               <TableBody>
-                {shown.slice(0, 500).map((r, i) => (
-                  <TableRow key={i}>{headers.map(h => <TableCell key={h} className="whitespace-nowrap tabular-nums">{r[h]}</TableCell>)}</TableRow>
-                ))}
+                {shown.slice(0, 500).map((r, i) => {
+                  const who = personOf(r);
+                  const total = isTotalRow(r);
+                  const bad = Object.values(r).some(v => RED_ROW.test(v.trim()));
+                  return (
+                    <TableRow
+                      key={i}
+                      className={`${total ? "font-semibold bg-slate-50" : ""} ${bad ? "bg-red-50/60" : ""} ${who && !total ? "cursor-pointer hover:bg-slate-100" : ""}`}
+                      onClick={who && !total ? () => onPick(who) : undefined}
+                      title={who && !total ? `Look up ${who}` : undefined}
+                    >
+                      {headers.map(h => <TableCell key={h} className="whitespace-nowrap tabular-nums"><Cell value={r[h] ?? ""} /></TableCell>)}
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
@@ -63,12 +174,33 @@ function ReportTable({ name, headers, rows, filter }: { name: string; headers: s
   );
 }
 
+function Legend() {
+  const chip = (label: string, cls: string) => <span className={`inline-block rounded border px-2 py-0.5 text-xs font-medium ${cls}`}>{label}</span>;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+      {chip("Declined", STATUS_STYLES[0][1])}{chip("Error", STATUS_STYLES[1][1])}{chip("Manual / off", STATUS_STYLES[2][1])}{chip("Paid", STATUS_STYLES[3][1])}
+      <span className="mx-1 text-slate-300">|</span>
+      {chip("Kickboxing", PROGRAM_STYLES[0][1])}{chip("Taekwondo", PROGRAM_STYLES[3][1])}{chip("BJJ", PROGRAM_STYLES[1][1])}{chip("After school", PROGRAM_STYLES[2][1])}
+    </div>
+  );
+}
+
 export default function MoneyView() {
   const overview = trpc.money.overview.useQuery(undefined, { staleTime: 5 * 60_000 });
   const reports = trpc.money.reports.useQuery(undefined, { staleTime: 5 * 60_000 });
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("");
   const lookup = trpc.money.findMember.useQuery({ q }, { enabled: q.trim().length >= 2 });
+  const lookupRef = useRef<HTMLDivElement>(null);
+
+  const pick = (who: string) => {
+    setQ(who);
+    lookupRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const byName = useMemo(() => new Map((reports.data ?? []).map(r => [r.name, r])), [reports.data]);
+  const placed = new Set(SECTIONS.flatMap(s => s.reports.map(r => r.name)));
+  const others = (reports.data ?? []).filter(r => !placed.has(r.name) && !HIDDEN.has(r.name));
 
   if (overview.error) {
     return <div className="p-6 text-red-700 flex items-center gap-2"><AlertCircle className="h-4 w-4" />{overview.error.message}</div>;
@@ -90,43 +222,64 @@ export default function MoneyView() {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Stat label="Past due" value={usd(o.pastDue.total)} sub={`${o.pastDue.count} unpaid bills`} icon={DollarSign} tone="red" />
         <Stat label="Failed payments" value={String(o.failedPayments.count)} sub={o.failedPayments.total ? usd(o.failedPayments.total) : undefined} icon={XCircle} tone="red" />
-        <Stat label="Autopay suspended" value={String(o.autopaySuspended)} sub={`${o.manualPayers} paying by hand`} icon={Users} tone="amber" />
-        <Stat label="Cards expiring (60 days)" value={String(o.expiringCards)} sub={o.dueNext14.count ? `${usd(o.dueNext14.total)} due in 14 days` : undefined} icon={CreditCard} tone="amber" />
+        <Stat label="Past due" value={usd(o.pastDue.total)} sub={`${o.pastDue.count} unpaid bills`} icon={DollarSign} tone="red" />
+        <Stat label="Due in 14 days" value={usd(o.dueNext14.total)} sub={`${o.dueNext14.count} bills, ${o.expiringCards} cards expiring`} icon={CreditCard} tone="amber" />
+        <Stat label="Autopay suspended" value={String(o.autopaySuspended)} sub={`${o.manualPayers} paying by hand`} icon={Users} tone="blue" />
       </div>
 
-      <Card>
-        <CardHeader className="pb-2"><CardTitle className="text-base">Look up a member</CardTitle></CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <div className="relative max-w-md">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <Input className="pl-9" placeholder="Name, phone or email" value={q} onChange={e => setQ(e.target.value)} aria-label="Member lookup" />
-          </div>
-          {q.trim().length >= 2 ? (
-            lookup.isLoading ? <div className="text-sm text-slate-500">Searching...</div> :
-            !lookup.data?.length ? <div className="text-sm text-slate-500">No matches in the latest reports.</div> :
-            <div className="flex flex-col gap-2">
-              {lookup.data.map((h, i) => (
-                <div key={i} className="border rounded p-3 text-sm">
-                  <div className="font-medium mb-1">{h.report}</div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
-                    {Object.entries(h.row).filter(([, v]) => v).map(([k, v]) => <span key={k}><span className="text-slate-500">{k}:</span> {v}</span>)}
-                  </div>
-                </div>
-              ))}
+      <div ref={lookupRef}>
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">Look up a member</CardTitle></CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="relative max-w-md">
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Input className="pl-9" placeholder="Name, phone or email (or click any row below)" value={q} onChange={e => setQ(e.target.value)} aria-label="Member lookup" />
             </div>
-          ) : null}
-        </CardContent>
-      </Card>
-
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">All reports</h2>
-          <Input className="max-w-xs" placeholder="Filter rows in every report" value={filter} onChange={e => setFilter(e.target.value)} aria-label="Filter report rows" />
-        </div>
-        {(reports.data ?? []).map(r => <ReportTable key={r.name} name={r.name} headers={r.headers} rows={r.rows} filter={filter} />)}
+            {q.trim().length >= 2 ? (
+              lookup.isLoading ? <div className="text-sm text-slate-500">Searching...</div> :
+              !lookup.data?.length ? <div className="text-sm text-slate-500">No matches in the latest reports.</div> :
+              <div className="flex flex-col gap-2">
+                {lookup.data.filter(h => !HIDDEN.has(h.report)).map((h, i) => (
+                  <div key={i} className="border rounded p-3 text-sm">
+                    <div className="font-medium mb-1">{h.report}</div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700 items-center">
+                      {Object.entries(h.row).filter(([, v]) => v).map(([k, v]) => <span key={k}><span className="text-slate-500">{k}:</span> <Cell value={v} /></span>)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
       </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Legend />
+        <Input className="max-w-xs" placeholder="Filter rows in every report" value={filter} onChange={e => setFilter(e.target.value)} aria-label="Filter report rows" />
+      </div>
+
+      {SECTIONS.map(section => {
+        const items = section.reports.map(r => ({ ...r, data: byName.get(r.name) })).filter(r => r.data);
+        if (!items.length) return null;
+        return (
+          <section key={section.title} className="flex flex-col gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">{section.title}</h2>
+              <p className="text-sm text-slate-500">{section.hint}</p>
+            </div>
+            {items.map(r => (
+              <ReportTable key={r.name} name={r.name} headers={r.data!.headers} rows={r.data!.rows} filter={filter} defaultOpen={r.open} onPick={pick} />
+            ))}
+          </section>
+        );
+      })}
+      {others.length ? (
+        <section className="flex flex-col gap-3">
+          <h2 className="text-lg font-semibold">Other reports</h2>
+          {others.map(r => <ReportTable key={r.name} name={r.name} headers={r.headers} rows={r.rows} filter={filter} onPick={pick} />)}
+        </section>
+      ) : null}
     </div>
   );
 }
