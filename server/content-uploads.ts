@@ -268,7 +268,7 @@ export function registerContentRoutes(app: Express): void {
   });
 
   // Auto-naming (a scheduled Claude session on Arfa's plan, no API spend): list unnamed clips
-  // that already have frames, then save a title. Never overwrites a name a person typed.
+  // that already have frames, then save a title. Can refresh its own auto names, never a name a person typed.
   app.get("/api/content/untitled", async (req: Request, res: Response) => {
     if (!hookSecretOk(req)) return res.status(401).json({ ok: false });
     const db = await getDb();
@@ -291,7 +291,7 @@ export function registerContentRoutes(app: Express): void {
       if (!Number(it?.id) || !title) continue;
       const [r]: any = await db.execute(sql`
         UPDATE contentClips SET title = ${title}, titleSource = 'auto'
-        WHERE id = ${Number(it.id)} AND (title IS NULL OR title = '')`);
+        WHERE id = ${Number(it.id)} AND (title IS NULL OR title = '' OR titleSource = 'auto')`);
       updated += Number(r?.affectedRows ?? 0);
     }
     res.json({ ok: true, updated });
