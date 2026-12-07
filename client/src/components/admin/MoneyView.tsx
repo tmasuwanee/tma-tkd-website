@@ -11,6 +11,7 @@ import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertCircle, CreditCard, DollarSign, Search, Users, XCircle, ChevronDown, ChevronRight, Minus, X, Maximize2 } from "lucide-react";
 
@@ -69,6 +70,8 @@ const STATUS_STYLES: [RegExp, string][] = [
   [/^(off|manual|autopay off|suspended)$/i, "bg-blue-100 text-blue-800 border-blue-200"],
   [/^(approved|paid|settled|success(ful)?|on|active|current)$/i, "bg-green-50 text-green-700 border-green-200"],
   [/^(pending|hold|on hold)$/i, "bg-amber-50 text-amber-800 border-amber-200"],
+  [/^recovered/i, "bg-green-50 text-green-700 border-green-200"],
+  [/^still unpaid$/i, "bg-red-100 text-red-800 border-red-200"],
 ];
 const PROGRAM_STYLES: [RegExp, string][] = [
   [/kick\s?boxing/i, "bg-[#1a2d5a] text-white border-[#1a2d5a]"],
@@ -106,19 +109,38 @@ function isTotalRow(row: Record<string, string>): boolean {
   return /^(grand\s)?totals?:?$/i.test(first.trim());
 }
 
-function Stat({ label, value, sub, icon: Icon, tone }: { label: string; value: string; sub?: string; icon: any; tone: "red" | "amber" | "blue" }) {
-  const toneCls = tone === "red" ? "text-red-700" : tone === "amber" ? "text-orange-700" : "text-blue-700";
-  const bar = tone === "red" ? "bg-red-600" : tone === "amber" ? "bg-orange-500" : "bg-blue-600";
+type Tone = "red" | "rose" | "amber" | "blue";
+const TONE_BG: Record<Tone, string> = {
+  red: "bg-red-600 hover:bg-red-700",
+  rose: "bg-rose-800 hover:bg-rose-900",
+  amber: "bg-orange-500 hover:bg-orange-600",
+  blue: "bg-blue-600 hover:bg-blue-700",
+};
+
+/** Solid tile. Clicking it lists every person behind the number. */
+function Stat({ label, value, sub, icon: Icon, tone, onClick }: { label: string; value: string; sub?: string; icon: any; tone: Tone; onClick: () => void }) {
   return (
-    <Card className="overflow-hidden">
-      <div className={`h-1 ${bar}`} />
-      <CardContent className="p-4 flex flex-col gap-1">
-        <div className="flex items-center gap-2 text-sm text-slate-600"><Icon className="h-4 w-4" />{label}</div>
-        <div className={`text-2xl font-semibold tabular-nums ${toneCls}`}>{value}</div>
-        {sub ? <div className="text-xs text-slate-500">{sub}</div> : null}
-      </CardContent>
-    </Card>
+    <button
+      type="button" onClick={onClick}
+      className={`text-left rounded-xl p-4 text-white shadow-md hover:shadow-lg transition-shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${TONE_BG[tone]}`}
+    >
+      <div className="flex items-center gap-2 text-sm text-white/85"><Icon className="h-4 w-4" />{label}</div>
+      <div className="text-3xl font-semibold tabular-nums mt-1">{value}</div>
+      <div className="flex items-center justify-between mt-1 text-xs text-white/80">
+        <span>{sub ?? ""}</span><span className="underline underline-offset-2">See who</span>
+      </div>
+    </button>
   );
+}
+
+/** Failed payments that were paid afterwards (same person, approved, same day or later). */
+function markRecovered(failed: Record<string, string>[], payments: Record<string, string>[]) {
+  return failed.map(f => {
+    const who = personOf(f).toLowerCase();
+    const when = Date.parse(f["Payment Date"] ?? "");
+    const paid = payments.find(p => personOf(p).toLowerCase() === who && /approved/i.test(p["Status"] ?? "") && Date.parse(p["Payment Date"] ?? "") >= when);
+    return { ...f, "Since then": paid ? `Recovered: paid ${paid["Payment Amount"] ?? ""} on ${paid["Payment Date"] ?? ""}` : "Still unpaid" };
+  });
 }
 
 function ReportTable({ name, headers, rows, filter, defaultOpen, onPick }: {
@@ -350,7 +372,20 @@ export default function MoneyView() {
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1]).slice(0, 12);
   }, [lookup.data]);
 
-  const byName = useMemo(() => new Map((reports.data ?? []).map(r => [r.name, r])), [reports.data]);
+  const byName = useMemo(() => {
+    const m = new Map((reports.data ?? []).map(r => [r.name, r]));
+    const failed = m.get("Failed Payments");
+    const pays = m.get("Payments (Last 90 Days)");
+    if (failed && pays) {
+      m.set("Failed Payments", { ...failed, headers: [...failed.headers.filter(h => h !== "Since then"), "Since then"], rows: markRecovered(failed.rows, pays.rows) });
+    }
+    return m;
+  }, [reports.data]);
+  const [tile, setTile] = useState<null | { title: string; reports: string[] }>(null);
+  const failedRows = byName.get("Failed Payments")?.rows ?? [];
+  const stillFailed = failedRows.filter(r => r["Since then"] === "Still unpaid");
+  const recovered = failedRows.length - stillFailed.length;
+  const stillFailedTotal = stillFailed.reduce((t, r) => t + (Number(String(r["Payment Amount"] ?? "").replace(/[^0-9.]/g, "")) || 0), 0);
   const placed = new Set(SECTIONS.flatMap(s => s.reports.map(r => r.name)));
   const others = (reports.data ?? []).filter(r => !placed.has(r.name) && !HIDDEN.has(r.name));
 
@@ -371,13 +406,6 @@ export default function MoneyView() {
           <p className="text-sm text-slate-600">From Zen Planner, updated nightly. Last update {o.updated}.</p>
         </div>
         <div className="text-sm text-slate-600 tabular-nums">{o.activeStudents} active students</div>
-      </div>
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Stat label="Failed payments" value={String(o.failedPayments.count)} sub={o.failedPayments.total ? usd(o.failedPayments.total) : undefined} icon={XCircle} tone="red" />
-        <Stat label="Past due" value={usd(o.pastDue.total)} sub={`${o.pastDue.count} unpaid bills`} icon={DollarSign} tone="red" />
-        <Stat label="Due in 14 days" value={usd(o.dueNext14.total)} sub={`${o.dueNext14.count} bills, ${o.expiringCards} cards expiring`} icon={CreditCard} tone="amber" />
-        <Stat label="Autopay suspended" value={String(o.autopaySuspended)} sub={`${o.manualPayers} paying by hand`} icon={Users} tone="blue" />
       </div>
 
       <div ref={lookupRef}>
@@ -402,6 +430,18 @@ export default function MoneyView() {
             ) : null}
           </CardContent>
         </Card>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Stat label="Failed payments, still unpaid" value={String(failedRows.length ? stillFailed.length : o.failedPayments.count)}
+          sub={failedRows.length ? `${usd(stillFailedTotal)} · ${recovered} recovered` : usd(o.failedPayments.total)} icon={XCircle} tone="red"
+          onClick={() => setTile({ title: "Failed payments", reports: ["Failed Payments"] })} />
+        <Stat label="Past due" value={usd(o.pastDue.total)} sub={`${o.pastDue.count} unpaid bills`} icon={DollarSign} tone="rose"
+          onClick={() => setTile({ title: "Past due", reports: ["Unpaid Bills"] })} />
+        <Stat label="Due in 14 days" value={usd(o.dueNext14.total)} sub={`${o.dueNext14.count} bills, ${o.expiringCards} cards expiring`} icon={CreditCard} tone="amber"
+          onClick={() => setTile({ title: "Due in the next 14 days", reports: ["Due Now (0-14 Days)", "Expiring Credit Cards (Next 60 days)"] })} />
+        <Stat label="Autopay suspended" value={String(o.autopaySuspended)} sub={`${o.manualPayers} paying by hand`} icon={Users} tone="blue"
+          onClick={() => setTile({ title: "Autopay", reports: ["Account with AutoPay Suspended", "Memberships with AutoPay Off (Manual)"] })} />
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -430,6 +470,17 @@ export default function MoneyView() {
           {others.map(r => <ReportTable key={r.name} name={r.name} headers={r.headers} rows={r.rows} filter={filter} onPick={pick} />)}
         </section>
       ) : null}
+      <Dialog open={!!tile} onOpenChange={v => { if (!v) setTile(null); }}>
+        <DialogContent className="max-w-5xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{tile?.title}</DialogTitle></DialogHeader>
+          <p className="text-sm text-slate-500 -mt-2">Click a person to open their profile.</p>
+          <div className="flex flex-col gap-3">
+            {(tile?.reports ?? []).map(n => byName.get(n)).filter(Boolean).map(r => (
+              <ReportTable key={r!.name} name={r!.name} headers={r!.headers} rows={r!.rows} filter="" defaultOpen onPick={who => { setTile(null); pick(who); }} />
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       {popups.map((who, i) => <MemberPopup key={who} name={who} index={i} onClose={() => close(who)} />)}
     </div>
   );
