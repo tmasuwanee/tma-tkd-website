@@ -274,7 +274,7 @@ export function registerContentRoutes(app: Express): void {
     const db = await getDb();
     if (!db) return res.json({ ok: true, clips: [] });
     const [rows]: any = await db.execute(sql`
-      SELECT id, fileName, program, note, aiDescription, LEFT(transcript, 400) AS transcript, durationSec
+      SELECT id, uploadId, fileName, program, note, aiDescription, LEFT(transcript, 400) AS transcript, durationSec
       FROM contentClips WHERE (title IS NULL OR title = '') AND durationSec IS NOT NULL
       ORDER BY createdAt ASC LIMIT 25`);
     res.json({ ok: true, clips: rows });
