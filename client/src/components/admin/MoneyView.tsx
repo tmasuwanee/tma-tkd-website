@@ -356,7 +356,7 @@ function MemberPopup({ name, index, onClose }: { name: string; index: number; on
             <div className="font-semibold text-amber-900">Notes</div>
             {(notes.data ?? []).length ? (notes.data ?? []).map((n: any) => (
               <div key={n.id} className="flex items-start justify-between gap-2">
-                <div><span className="font-medium">{n.person}:</span> {n.note}</div>
+                <div><span className="font-medium">{n.person}:</span> {n.note} <NoteStatus status={n.status} /></div>
                 <button type="button" className="text-xs text-amber-800 underline flex-none" onClick={() => removeNote.mutate({ id: n.id })}>Remove</button>
               </div>
             )) : <div className="text-amber-800/80">No notes yet. Tell ChatGPT "remember..." or add one here.</div>}
@@ -371,6 +371,65 @@ function MemberPopup({ name, index, onClose }: { name: string; index: number; on
         </div>
       ) : null}
     </div>
+  );
+}
+
+const NOTE_TAG_LABEL: Record<string, string> = {
+  doesnt_pay: "Doesn't pay", family_deal: "Family deal", payment_plan: "Payment plan",
+  dont_chase: "Don't chase", family_link: "Family link", note: "Note",
+};
+
+function NoteStatus({ status }: { status?: string }) {
+  return status === "confirmed"
+    ? <span className="rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-[11px] font-medium text-green-700">Confirmed</span>
+    : <span className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">Unconfirmed</span>;
+}
+
+function NotesPanel({ onPick }: { onPick: (who: string) => void }) {
+  const notes = trpc.money.notes.useQuery({});
+  const me = trpc.money.whoami.useQuery();
+  const utils = trpc.useUtils();
+  const confirm = trpc.money.confirmNote.useMutation({ onSuccess: () => utils.money.notes.invalidate() });
+  const remove = trpc.money.removeNote.useMutation({ onSuccess: () => utils.money.notes.invalidate() });
+  const [open, setOpen] = useState(false);
+  const list = (notes.data ?? []) as any[];
+  const unconfirmed = list.filter(n => n.status !== "confirmed").length;
+  return (
+    <Card>
+      <button type="button" className="w-full text-left" onClick={() => setOpen(o => !o)} aria-expanded={open}>
+        <CardHeader className="py-3 flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base flex items-center gap-2">{open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}All notes</CardTitle>
+          <div className="flex gap-2">
+            {unconfirmed ? <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100 tabular-nums">{unconfirmed} unconfirmed</Badge> : null}
+            <Badge variant="secondary" className="tabular-nums">{list.length} notes</Badge>
+          </div>
+        </CardHeader>
+      </button>
+      {open ? (
+        <CardContent className="pt-0 flex flex-col gap-2 text-sm">
+          <p className="text-xs text-slate-500">Unconfirmed notes are things someone said in ChatGPT or on the shared login. They are shown as statements, never as facts, and never change any numbers.{me.data?.canConfirm ? " Confirm the ones you have checked." : ""}</p>
+          {!list.length ? <div className="text-slate-500">No notes yet.</div> : list.map(n => (
+            <div key={n.id} className="border rounded p-2 flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="font-semibold underline-offset-2 hover:underline" onClick={() => onPick(n.person)}>{n.person}</button>
+                  <span className="text-[11px] text-slate-500">{NOTE_TAG_LABEL[n.tag] ?? n.tag}</span>
+                  <NoteStatus status={n.status} />
+                </div>
+                <div className="text-slate-700 mt-0.5">{n.note}</div>
+                <div className="text-[11px] text-slate-400">via {n.source === "chatgpt" ? "ChatGPT" : n.source === "arfa" ? "Arfa" : "dashboard"} · {new Date(n.createdAt).toLocaleDateString()}</div>
+              </div>
+              <div className="flex gap-2 flex-none">
+                {me.data?.canConfirm ? (
+                  <button type="button" className="text-xs underline" onClick={() => confirm.mutate({ id: n.id, confirmed: n.status !== "confirmed" })}>{n.status === "confirmed" ? "Unconfirm" : "Confirm"}</button>
+                ) : null}
+                <button type="button" className="text-xs underline text-red-700" onClick={() => remove.mutate({ id: n.id })}>Remove</button>
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      ) : null}
+    </Card>
   );
 }
 
@@ -462,6 +521,8 @@ export default function MoneyView() {
         <Stat label="Autopay suspended" value={String(o.autopaySuspended)} sub={`${o.manualPayers} paying by hand`} icon={Users} tone="blue"
           onClick={() => setTile({ title: "Autopay", reports: ["Account with AutoPay Suspended", "Memberships with AutoPay Off (Manual)"] })} />
       </div>
+
+      <NotesPanel onPick={pick} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Legend />

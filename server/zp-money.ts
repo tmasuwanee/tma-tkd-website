@@ -38,6 +38,11 @@ export const ZP_NOTES_SQL =
   "createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
   "INDEX zpn_person_idx (person))";
 
+// Notes said in ChatGPT are the owner's statements, kept as "unconfirmed" until Arfa confirms
+// them from his own admin login. Only confirmed notes may ever change numbers.
+export const ZP_NOTES_STATUS_SQL = "ALTER TABLE zpNotes ADD COLUMN IF NOT EXISTS status VARCHAR(12) NOT NULL DEFAULT 'unconfirmed'";
+export const NOTE_CONFIRMER = "coacharfasc@gmail.com";
+
 const NOTE_TAGS = ["doesnt_pay", "family_deal", "payment_plan", "dont_chase", "family_link", "note"];
 
 export async function addZpNote(person: string, note: string, tag: string, source: string) {
@@ -47,20 +52,29 @@ export async function addZpNote(person: string, note: string, tag: string, sourc
   const n = note.trim().slice(0, 2000);
   if (!p || !n) throw new Error("person and note are required");
   const t = NOTE_TAGS.includes(tag) ? tag : "note";
-  await db.execute(sql`INSERT INTO zpNotes (person, tag, note, source) VALUES (${p}, ${t}, ${n}, ${source})`);
-  return { saved: true, person: p, tag: t, note: n };
+  const status = source === "arfa" ? "confirmed" : "unconfirmed";
+  await db.execute(sql`INSERT INTO zpNotes (person, tag, note, source, status) VALUES (${p}, ${t}, ${n}, ${source}, ${status})`);
+  return { saved: true, person: p, tag: t, note: n, status,
+    reminder: status === "unconfirmed" ? "Saved as an unconfirmed note. It is the owner's statement, not a verified fact, and does not change any numbers until Arfa confirms it." : undefined };
 }
 
 /** Active notes whose person matches every word of the query (or all notes when query is empty). */
 export async function zpNotes(query = "") {
   const db = await getDb();
   if (!db) return [];
-  const [rows]: any = await db.execute(sql`SELECT id, person, tag, note, source, createdAt FROM zpNotes WHERE active = 1 ORDER BY createdAt DESC LIMIT 500`);
+  const [rows]: any = await db.execute(sql`SELECT id, person, tag, note, source, status, createdAt FROM zpNotes WHERE active = 1 ORDER BY createdAt DESC LIMIT 500`);
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return (rows as any[]).filter(r => {
     const hay = `${r.person} ${r.note}`.toLowerCase();
     return words.every(w => hay.includes(w));
   });
+}
+
+export async function confirmZpNote(id: number, confirmed: boolean) {
+  const db = await getDb();
+  if (!db) throw new Error("no database");
+  await db.execute(sql`UPDATE zpNotes SET status = ${confirmed ? "confirmed" : "unconfirmed"} WHERE id = ${id}`);
+  return { id, status: confirmed ? "confirmed" : "unconfirmed" };
 }
 
 export async function removeZpNote(id: number) {
@@ -180,7 +194,7 @@ MCP_TOOLS.push(
   } as any,
   {
     name: "list_notes",
-    description: "List saved notes about TMA members, optionally only for one person or family.",
+    description: "List ALL saved notes about TMA members (or only one person or family). Each note has status confirmed or unconfirmed, who it came from, and when.",
     inputSchema: { type: "object", properties: { person: { type: "string" } }, additionalProperties: false },
     annotations: { readOnlyHint: true },
   } as any,
@@ -238,7 +252,7 @@ export function registerZpRoutes(app: Express): void {
             protocolVersion: msg.params?.protocolVersion || "2025-06-18",
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "tma-money", version: "1.0.0" },
-            instructions: "Top Martial Arts Suwanee's Zen Planner data (refreshed nightly). Start with money_overview. Use find_member for one family; it also returns saved notes (who doesn't pay, family links, payment plans), which you must take into account. When the owner tells you a fact about a member or family, save it with remember_note. Amounts are USD.",
+            instructions: "Top Martial Arts Suwanee's Zen Planner data (refreshed nightly). Start with money_overview. Use find_member for one family; it also returns saved notes. Notes have a status. CONFIRMED notes are verified by Arfa and should be applied (for example leave a confirmed doesnt_pay person out of who owes money). UNCONFIRMED notes are things someone said in chat: mention them as 'noted, not yet confirmed', never state them as fact, never accuse a family, staff member or vendor (such as Zen Planner or PaySimple) of wrongdoing based on them, and never let them change numbers. When someone tells you a fact about a member or family, save it with remember_note (it is stored as unconfirmed). Base money answers on the report data, not on suspicion. Amounts are USD.",
           });
         case "ping": return reply({});
         case "tools/list": return reply({ tools: MCP_TOOLS });

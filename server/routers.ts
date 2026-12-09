@@ -4,7 +4,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { zpOverview, latestZpReports, zpFindMember, zpNotes, addZpNote, removeZpNote } from "./zp-money";
+import { zpOverview, latestZpReports, zpFindMember, zpNotes, addZpNote, removeZpNote, confirmZpNote, NOTE_CONFIRMER } from "./zp-money";
 import {
   createLead, getLeadById, getLeadByEmail, findExistingLead, mergeSubmissionIntoLead, getAllLeads, updateLeadStage, updateLeadProgram, updateLeadNotes, updateLeadTags, deleteLead,
   searchLeads,
@@ -3981,8 +3981,14 @@ export const appRouter = router({
     }),
     addNote: publicProcedure.input(z.object({ person: z.string().min(1).max(160), note: z.string().min(1).max(2000), tag: z.string().max(30) })).mutation(async ({ ctx, input }) => {
       if (!ctx.isAdmin) throw new TRPCError({ code: "UNAUTHORIZED", message: "Admin login required" });
-      return addZpNote(input.person, input.note, input.tag, "dashboard");
+      // Arfa's own login saves confirmed notes; the shared studio login saves unconfirmed ones.
+      return addZpNote(input.person, input.note, input.tag, ctx.adminEmail === NOTE_CONFIRMER ? "arfa" : "dashboard");
     }),
+    confirmNote: publicProcedure.input(z.object({ id: z.number().int(), confirmed: z.boolean() })).mutation(async ({ ctx, input }) => {
+      if (ctx.adminEmail !== NOTE_CONFIRMER) throw new TRPCError({ code: "FORBIDDEN", message: "Only Arfa can confirm notes" });
+      return confirmZpNote(input.id, input.confirmed);
+    }),
+    whoami: publicProcedure.query(({ ctx }) => ({ canConfirm: ctx.adminEmail === NOTE_CONFIRMER })),
     removeNote: publicProcedure.input(z.object({ id: z.number().int() })).mutation(async ({ ctx, input }) => {
       if (!ctx.isAdmin) throw new TRPCError({ code: "UNAUTHORIZED", message: "Admin login required" });
       return removeZpNote(input.id);

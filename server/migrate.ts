@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { getDb } from "./db";
-import { ZP_TABLE_SQL, ZP_NOTES_SQL } from "./zp-money";
+import { ZP_TABLE_SQL, ZP_NOTES_SQL, ZP_NOTES_STATUS_SQL } from "./zp-money";
 import { CONTENT_TABLE_SQL, CONTENT_COLUMN_SQL } from "./content-uploads";
 
 /**
@@ -369,6 +369,7 @@ const MIGRATIONS: { name: string; sql: string }[] = [
     name: "zpNotes.create",
     sql: ZP_NOTES_SQL,
   },
+  { name: "zpNotes.status", sql: ZP_NOTES_STATUS_SQL },
   {
     // 2026-12-07: clips Rony uploads for the content engine (tusd on the droplet).
     name: "contentClips.create",
