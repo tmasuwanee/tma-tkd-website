@@ -331,6 +331,12 @@ function MemberPopup({ name, index, onClose }: { name: string; index: number; on
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const q = trpc.money.findMember.useQuery({ q: name });
+  const surname = name.trim().split(/\s+/).pop() ?? name;
+  const notes = trpc.money.notes.useQuery({ q: surname });
+  const utils = trpc.useUtils();
+  const addNote = trpc.money.addNote.useMutation({ onSuccess: () => { setDraft(""); utils.money.notes.invalidate(); } });
+  const removeNote = trpc.money.removeNote.useMutation({ onSuccess: () => utils.money.notes.invalidate() });
+  const [draft, setDraft] = useState("");
   const right = 16 + index * 436;
   return (
     <div
@@ -346,6 +352,19 @@ function MemberPopup({ name, index, onClose }: { name: string; index: number; on
       </div>
       {!min ? (
         <div className="overflow-y-auto p-4">
+          <div className="mb-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm flex flex-col gap-2">
+            <div className="font-semibold text-amber-900">Notes</div>
+            {(notes.data ?? []).length ? (notes.data ?? []).map((n: any) => (
+              <div key={n.id} className="flex items-start justify-between gap-2">
+                <div><span className="font-medium">{n.person}:</span> {n.note}</div>
+                <button type="button" className="text-xs text-amber-800 underline flex-none" onClick={() => removeNote.mutate({ id: n.id })}>Remove</button>
+              </div>
+            )) : <div className="text-amber-800/80">No notes yet. Tell ChatGPT "remember..." or add one here.</div>}
+            <form className="flex gap-2" onSubmit={e => { e.preventDefault(); if (draft.trim()) addNote.mutate({ person: name, note: draft.trim(), tag: "note" }); }}>
+              <input className="flex-1 border border-amber-300 rounded px-2 py-1.5 bg-white" placeholder={`Add a note about ${name}`} value={draft} onChange={e => setDraft(e.target.value)} aria-label="New note" />
+              <button type="submit" disabled={addNote.isPending || !draft.trim()} className="rounded px-3 text-white font-semibold bg-[#1a2d5a] disabled:opacity-50">Save</button>
+            </form>
+          </div>
           {q.isLoading ? <div className="text-slate-500 text-sm">Loading...</div>
             : !q.data?.length ? <div className="text-slate-500 text-sm">No records for {name}.</div>
             : <MemberProfile hits={q.data as Hit[]} />}

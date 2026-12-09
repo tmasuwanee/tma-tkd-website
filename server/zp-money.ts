@@ -27,6 +27,49 @@ export const ZP_TABLE_SQL =
   "UNIQUE KEY zp_report_day (reportName, snapshotDate), " +
   "INDEX zp_day_idx (snapshotDate))";
 
+export const ZP_NOTES_SQL =
+  "CREATE TABLE IF NOT EXISTS zpNotes (" +
+  "id INT AUTO_INCREMENT PRIMARY KEY, " +
+  "person VARCHAR(160) NOT NULL, " +
+  "tag VARCHAR(30) NOT NULL DEFAULT 'note', " +
+  "note TEXT NOT NULL, " +
+  "source VARCHAR(30) NOT NULL DEFAULT 'chatgpt', " +
+  "active TINYINT NOT NULL DEFAULT 1, " +
+  "createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+  "INDEX zpn_person_idx (person))";
+
+const NOTE_TAGS = ["doesnt_pay", "family_deal", "payment_plan", "dont_chase", "family_link", "note"];
+
+export async function addZpNote(person: string, note: string, tag: string, source: string) {
+  const db = await getDb();
+  if (!db) throw new Error("no database");
+  const p = person.trim().slice(0, 160);
+  const n = note.trim().slice(0, 2000);
+  if (!p || !n) throw new Error("person and note are required");
+  const t = NOTE_TAGS.includes(tag) ? tag : "note";
+  await db.execute(sql`INSERT INTO zpNotes (person, tag, note, source) VALUES (${p}, ${t}, ${n}, ${source})`);
+  return { saved: true, person: p, tag: t, note: n };
+}
+
+/** Active notes whose person matches every word of the query (or all notes when query is empty). */
+export async function zpNotes(query = "") {
+  const db = await getDb();
+  if (!db) return [];
+  const [rows]: any = await db.execute(sql`SELECT id, person, tag, note, source, createdAt FROM zpNotes WHERE active = 1 ORDER BY createdAt DESC LIMIT 500`);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return (rows as any[]).filter(r => {
+    const hay = `${r.person} ${r.note}`.toLowerCase();
+    return words.every(w => hay.includes(w));
+  });
+}
+
+export async function removeZpNote(id: number) {
+  const db = await getDb();
+  if (!db) throw new Error("no database");
+  await db.execute(sql`UPDATE zpNotes SET active = 0 WHERE id = ${id}`);
+  return { removed: true, id };
+}
+
 export type ZpReport = {
   name: string;
   snapshotDate: string;
@@ -120,9 +163,45 @@ const MCP_TOOLS = [
   },
 ];
 
+MCP_TOOLS.push(
+  {
+    name: "remember_note",
+    description: "Save a note about a TMA member or family so future answers account for it. Use when the owner says things like 'remember X doesn't pay', 'Sophia is Wayne's daughter', 'the Kims are on a payment plan', 'don't chase the Lees'. Tags: doesnt_pay (staff/comped/scholarship), family_deal, payment_plan, dont_chase, family_link (relationships), note (anything else).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        person: { type: "string", description: "Member or family name as it appears in Zen Planner" },
+        note: { type: "string", description: "The fact to remember, in plain words" },
+        tag: { type: "string", enum: ["doesnt_pay", "family_deal", "payment_plan", "dont_chase", "family_link", "note"] },
+      },
+      required: ["person", "note", "tag"], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  } as any,
+  {
+    name: "list_notes",
+    description: "List saved notes about TMA members, optionally only for one person or family.",
+    inputSchema: { type: "object", properties: { person: { type: "string" } }, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  } as any,
+  {
+    name: "forget_note",
+    description: "Remove a saved note by its id (from list_notes) when the owner says it is no longer true.",
+    inputSchema: { type: "object", properties: { id: { type: "number" } }, required: ["id"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  } as any,
+);
+
 async function callMcpTool(name: string, args: any): Promise<unknown> {
+  if (name === "remember_note") return addZpNote(String(args?.person ?? ""), String(args?.note ?? ""), String(args?.tag ?? "note"), "chatgpt");
+  if (name === "list_notes") return { notes: await zpNotes(String(args?.person ?? "")) };
+  if (name === "forget_note") return removeZpNote(Number(args?.id));
   if (name === "money_overview") return zpOverview();
-  if (name === "find_member") return zpFindMember(String(args?.query ?? ""));
+  if (name === "find_member") {
+    const q = String(args?.query ?? "");
+    const [records, notes] = await Promise.all([zpFindMember(q), zpNotes(q.split(/\s+/).pop() ?? q)]);
+    return { notes, records };
+  }
   if (name === "get_report") {
     const reports = await latestZpReports();
     const want = String(args?.name ?? "").toLowerCase();
@@ -159,7 +238,7 @@ export function registerZpRoutes(app: Express): void {
             protocolVersion: msg.params?.protocolVersion || "2025-06-18",
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "tma-money", version: "1.0.0" },
-            instructions: "Read-only access to Top Martial Arts Suwanee's Zen Planner data (refreshed nightly). Start with money_overview. Use find_member for one family. Amounts are USD.",
+            instructions: "Top Martial Arts Suwanee's Zen Planner data (refreshed nightly). Start with money_overview. Use find_member for one family; it also returns saved notes (who doesn't pay, family links, payment plans), which you must take into account. When the owner tells you a fact about a member or family, save it with remember_note. Amounts are USD.",
           });
         case "ping": return reply({});
         case "tools/list": return reply({ tools: MCP_TOOLS });
